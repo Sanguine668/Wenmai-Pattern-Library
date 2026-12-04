@@ -3,32 +3,45 @@ import { computed, nextTick, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppIcon from './AppIcon.vue'
 import { useAuth } from '../lib/auth'
+import { apiFetch } from '../lib/api'
 import { notify } from '../lib/toast'
 import { patterns } from '../data/patterns'
 
 const router = useRouter()
 const { isAuthenticated } = useAuth()
-const API_BASE = import.meta.env.VITE_API_BASE || ''
 const open = ref(false)
 const input = ref('')
 const thinking = ref(false)
 const body = ref(null)
+const backend = ref('')
 const messages = ref([
   {
     role: 'bot',
-    text: '我是纹脉助手，当前先以本地档案做检索。可以问纹样名称、朝代、载体或类别。',
+    text: '我是纹脉助手，基于馆藏档案检索作答。可以问纹样类别、朝代、载体或馆藏出处。',
     links: [],
+    caption: '',
   },
 ])
 
-const quickQuestions = ['有哪些云纹？', '找清代的瓷器纹样', '人物纹有哪些？']
-const status = computed(() => (API_BASE ? '知识库已连接' : '本地档案检索'))
+const quickQuestions = ['有哪些云纹？', '清代的瓷器纹样有哪些？', '花卉纹多用在什么载体上？']
+const status = computed(() => backend.value || '馆藏知识库')
+const history = computed(() =>
+  messages.value
+    .slice(1)
+    .filter((item) => item.text)
+    .slice(-6)
+    .map((item) => ({
+      role: item.role === 'user' ? 'user' : 'assistant',
+      content: item.text,
+    })),
+)
 
 async function scrollToBottom() {
   await nextTick()
   if (body.value) body.value.scrollTop = body.value.scrollHeight
 }
 
+// 后端不可用时的本地兜底：只在已随包分发的示例档案里做关键词匹配
 function localSearch(question) {
   const tokens = [...new Set(patterns.flatMap((item) => [
     item.motifType,
@@ -58,6 +71,14 @@ function localSearch(question) {
   return matches.slice(0, 4)
 }
 
+function citationLink(item, index) {
+  return {
+    label: `[${item.index || index + 1}] ${item.title}`,
+    id: item.pattern_id,
+    meta: [item.dynasty, item.carrier, item.motif_type].filter(Boolean).join(' · '),
+  }
+}
+
 async function ask(question) {
   if (!isAuthenticated.value) {
     requireLogin()
@@ -65,47 +86,38 @@ async function ask(question) {
     return
   }
   if (!question.trim() || thinking.value) return
-  messages.value.push({ role: 'user', text: question.trim(), links: [] })
+  const priorHistory = history.value
+  messages.value.push({ role: 'user', text: question.trim(), links: [], caption: '' })
   input.value = ''
   thinking.value = true
   scrollToBottom()
 
-  if (API_BASE) {
-    try {
-      const response = await fetch(`${API_BASE}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question }),
-      })
-      if (!response.ok) throw new Error('request failed')
-      const data = await response.json()
-      messages.value.push({
-        role: 'bot',
-        text: data.answer || '接口没有返回答案。',
-        links: (data.citations || []).slice(0, 4).map((item) => ({
-          label: item.title || item.source_title || '查看引用',
-          id: item.pattern_id,
-        })),
-      })
-    } catch {
-      const local = localSearch(question)
-      messages.value.push({
-        role: 'bot',
-        text: local.length
-          ? `知识库接口暂时不可用，先在本地档案中找到 ${local.length} 条相关记录。`
-          : '知识库接口暂时不可用，本地样本中也没有找到对应记录。',
-        links: local.map((item) => ({ label: item.name, id: item.id })),
-      })
-    }
-  } else {
-    await new Promise((resolve) => setTimeout(resolve, 420))
+  const payload = { question, history: priorHistory }
+  try {
+    const data = await apiFetch('/api/chat', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+    const citations = (data.citations || []).slice(0, 4).map(citationLink)
+    backend.value = data.meta?.embedding ? `已连接 · ${data.meta.embedding}` : '已连接馆藏知识库'
+    const generator = data.meta?.generator?.provider === 'llm' ? '' : '（证据模板作答）'
+    messages.value.push({
+      role: 'bot',
+      text: data.answer || '接口没有返回答案。',
+      links: citations,
+      caption: citations.length
+        ? `引用 ${citations.length} 条档案 · 库内 ${data.meta?.documents ?? 0} 条${generator}`
+        : `库内 ${data.meta?.documents ?? 0} 条档案`,
+    })
+  } catch (error) {
     const local = localSearch(question)
     messages.value.push({
       role: 'bot',
       text: local.length
-        ? `在本地档案中找到 ${local.length} 条相关记录。完整知识库问答待后端接入后启用。`
-        : '本地样本中没有找到对应记录。可以换一个纹样类别、朝代或载体再试。',
-      links: local.map((item) => ({ label: item.name, id: item.id })),
+        ? `知识库接口暂时不可用，先在本地示例档案中找到 ${local.length} 条相关记录。`
+        : '知识库接口暂时不可用，本地样本中也没有找到对应记录。请确认后端已启动。',
+      links: local.map((item) => ({ label: item.name, id: item.id, meta: '' })),
+      caption: '',
     })
   }
 
@@ -160,9 +172,12 @@ function openLink(link) {
             <p>{{ message.text }}</p>
             <div v-if="message.links?.length" class="message-links">
               <button v-for="link in message.links" :key="link.label" @click="openLink(link)">
-                {{ link.label }} <AppIcon name="arrow" :size="12" />
+                <span>{{ link.label }}</span>
+                <small v-if="link.meta">{{ link.meta }}</small>
+                <AppIcon name="arrow" :size="12" />
               </button>
             </div>
+            <p v-if="message.caption" class="message-caption">{{ message.caption }}</p>
           </div>
           <div v-if="thinking" class="message message--bot">
             <p class="thinking">正在查找档案…</p>
@@ -319,6 +334,22 @@ function openLink(link) {
   color: var(--terracotta);
   font-size: 18px;
   text-align: left;
+}
+
+.message p {
+  white-space: pre-line;
+}
+
+.message-caption {
+  margin: 6px 0 0;
+  color: var(--ink-mute);
+  font-size: 13px;
+}
+
+.message-links button small {
+  margin-left: 6px;
+  color: var(--ink-mute);
+  font-size: 12px;
 }
 
 .thinking {

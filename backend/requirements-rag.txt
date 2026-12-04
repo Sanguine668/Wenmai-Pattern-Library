@@ -1,0 +1,9 @@
+# 可选依赖：启用 BGE 语义向量与 Cross-Encoder 精排时才需要安装。
+# 体积较大（torch 约 2GB），未安装时系统自动降级为 TF-IDF 向量，接口照常可用。
+#
+#   pip install -r requirements-rag.txt
+#   $env:WENMAI_RAG_EMBED_BACKEND = "bge"        # 默认 auto，会自动尝试
+#   $env:WENMAI_RAG_ENABLE_RERANK = "1"          # 需要精排时再打开
+
+sentence-transformers>=3.0
+torch>=2.2
