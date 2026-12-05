@@ -1,10 +1,10 @@
 <script setup>
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
-import { patterns } from '../data/patterns'
 import { notify } from '../lib/toast'
 
-const API_BASE = import.meta.env.VITE_API_BASE || ''
+const router = useRouter()
 const fileInput = ref(null)
 const isDragOver = ref(false)
 const files = ref([])
@@ -12,7 +12,8 @@ const recognizing = ref(false)
 const interfaceNotice = ref('')
 
 const canRecognize = computed(() => files.value.length > 0 && !recognizing.value)
-const demoPattern = computed(() => patterns.find((item) => item.motifType === '花卉纹') || patterns[0])
+const recognizedFiles = computed(() => files.value.filter((f) => f.result))
+const hasResults = computed(() => recognizedFiles.value.length > 0)
 
 function addFiles(fileList) {
   for (const file of fileList) {
@@ -25,7 +26,6 @@ function addFiles(fileList) {
         status: 'pending',
         result: null,
         confirmed: false,
-        isDemo: false,
       })
     }
     reader.readAsDataURL(file)
@@ -56,52 +56,45 @@ async function recognize() {
     notify('请先放入一张纹样图片', 'warning')
     return
   }
-  if (!API_BASE) {
-    interfaceNotice.value = '识别接口尚未配置。设置 VITE_API_BASE 后，这里会把图片发送到 /api/uploads/classify。'
-    notify('当前为前端界面模式，识别接口未连接', 'info')
-    return
-  }
 
   recognizing.value = true
+  interfaceNotice.value = ''
   try {
     for (const item of files.value) {
       const form = new FormData()
       form.append('file', item.file)
-      const response = await fetch(`${API_BASE}/api/uploads/classify`, {
+      const response = await fetch('/api/recognize', {
         method: 'POST',
         body: form,
       })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const data = await response.json()
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.detail || `请求失败 HTTP ${response.status}`)
+      }
+      // 格式化置信度为百分比
+      data.predictions = data.predictions.map(p => ({
+        ...p,
+        confidencePercent: (p.confidence * 100).toFixed(1)
+      }))
       item.result = data
       item.status = 'done'
     }
-    interfaceNotice.value = ''
     notify('识别完成', 'success')
   } catch (error) {
-    interfaceNotice.value = `识别请求失败：${error.message}`
-    notify('识别接口暂时不可用', 'error')
+    interfaceNotice.value = `识别失败：${error.message}`
+    notify('识别请求失败', 'error')
   } finally {
     recognizing.value = false
   }
 }
 
-function showDemoResult(index) {
-  const item = files.value[index]
-  if (!item) return
-  item.status = 'done'
-  item.isDemo = true
-  item.result = {
-    top3: [
-      { name: demoPattern.value.motifType, confidence: null },
-      { name: demoPattern.value.carrier, confidence: null },
-    ],
-  }
-}
-
 function confirmResult(item) {
   item.confirmed = true
-  notify(item.isDemo ? '已记录示例确认操作' : '已确认识别结果', 'success')
+  notify('已确认识别结果', 'success')
+}
+
+function goDetail(id) {
+  router.push(`/patterns/${id}`)
 }
 
 function removeFile(index) {
@@ -158,7 +151,6 @@ function removeFile(index) {
               <article v-for="(item, index) in files" :key="index" class="file-card">
                 <div class="file-card__image">
                   <img :src="item.preview" :alt="item.file.name" />
-                  <span v-if="item.isDemo" class="demo-badge">示例</span>
                 </div>
                 <div class="file-card__body">
                   <div class="file-card__title">
@@ -169,31 +161,10 @@ function removeFile(index) {
                   </div>
                   <div v-if="item.status === 'pending'" class="file-card__status">
                     待识别
-                    <button class="text-link" @click="showDemoResult(index)">查看结果样式</button>
                   </div>
-                  <template v-else-if="item.result">
-                    <div class="result-label">
-                      {{ item.isDemo ? '示例结果（非模型输出）' : '识别结果' }}
-                    </div>
-                    <div class="chip-row">
-                      <span class="chip is-active">
-                        {{ item.result.top3[0].name }}
-                        <template v-if="item.result.top3[0].confidence">
-                          {{ item.result.top3[0].confidence }}%
-                        </template>
-                      </span>
-                      <span v-for="tag in item.result.top3.slice(1)" :key="tag.name" class="chip chip--muted">
-                        {{ tag.name }}
-                      </span>
-                    </div>
-                    <div class="result-actions">
-                      <button class="text-link" @click="confirmResult(item)">
-                        <AppIcon name="check" :size="14" />
-                        {{ item.isDemo ? '记录示例操作' : '确认结果' }}
-                      </button>
-                      <span v-if="item.confirmed" class="confirmed-mark">已确认</span>
-                    </div>
-                  </template>
+                  <div v-else-if="item.result" class="file-card__status file-card__status--done">
+                    已识别 · 结果见右侧
+                  </div>
                 </div>
               </article>
             </div>
@@ -201,23 +172,50 @@ function removeFile(index) {
         </section>
 
         <aside class="upload-aside">
-          <div class="aside-block">
-            <p class="eyebrow">HOW IT WORKS</p>
-            <h2>一次入档，留下三类信息</h2>
-            <ol class="step-list">
-              <li><span>01</span><p>图片进入待处理队列，保留原始文件作为识别与入库依据。</p></li>
-              <li><span>02</span><p>模型返回纹样类型的候选标签，由你确认或纠正。</p></li>
-              <li><span>03</span><p>确认结果可回流至标注数据，继续补充训练样本。</p></li>
-            </ol>
-          </div>
-          <div class="aside-block aside-block--line">
-            <p class="eyebrow">INTERFACE STATUS</p>
-            <h2>{{ API_BASE ? '识别接口已配置' : '识别接口未连接' }}</h2>
-            <p>
-              {{ API_BASE
-                ? '图片会提交到 /api/uploads/classify，结果按接口返回展示。'
-                : '当前可先查看界面与结果样式；配置 VITE_API_BASE 后即可连接真实模型。' }}
-            </p>
+          <div class="result-panel">
+            <p class="eyebrow">RESULTS / 识别结果</p>
+            <h2 class="result-panel__title">识别结果与相似推荐</h2>
+
+            <div v-if="!hasResults" class="result-empty">
+              上传图片并点击「开始识别」后，候选标签（Top3）与同类型馆藏纹样会显示在这里。
+            </div>
+
+            <article v-for="(item, index) in recognizedFiles" :key="index" class="result-card">
+              <div class="result-card__head">
+                <img :src="item.preview" :alt="item.file.name" class="result-thumb" />
+                <strong :title="item.file.name">{{ item.file.name }}</strong>
+              </div>
+
+              <div class="result-label">识别候选标签（Top3）</div>
+              <div class="chip-row">
+                <span class="chip is-active" v-for="(pred, pIdx) in item.result.predictions" :key="pred.label" :class="{'chip--muted': pIdx !== 0}">
+                  {{ pred.label }}
+                  <span class="confidence">{{ pred.confidencePercent }}%</span>
+                </span>
+              </div>
+              <div class="result-actions">
+                <button class="text-link" @click="confirmResult(item)">
+                  <AppIcon name="check" :size="14" />
+                  确认结果
+                </button>
+                <span v-if="item.confirmed" class="confirmed-mark">已确认</span>
+              </div>
+
+              <div v-if="item.result.matches?.length" class="match-section">
+                <div class="result-label">同类型馆藏纹样</div>
+                <div class="match-list">
+                  <button
+                    v-for="match in item.result.matches.slice(0,4)"
+                    :key="match.id"
+                    class="match-item"
+                    @click="goDetail(match.id)"
+                  >
+                    <img v-if="match.image" :src="match.image" :alt="match.name" />
+                    <span class="match-name">{{ match.name }}</span>
+                  </button>
+                </div>
+              </div>
+            </article>
           </div>
         </aside>
       </div>
@@ -407,23 +405,63 @@ function removeFile(index) {
   color: var(--accent-strong);
 }
 
+.chip .confidence {
+  margin-left: 4px;
+  opacity: 0.8;
+  font-size: 0.9em;
+}
+
+.match-section {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.match-list {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.match-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: white;
+  text-align: left;
+  cursor: pointer;
+}
+
+.match-item img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 2px;
+}
+
+.match-name {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-soft);
+}
+
 .upload-aside {
   display: grid;
-  gap: 30px;
+  gap: 24px;
+  align-items: start;
 }
 
-.aside-block {
+.result-panel {
   padding-top: 17px;
-  padding-bottom: 23px;
   border-top: 4px solid var(--moss);
-  border-bottom: 1px solid var(--line);
 }
 
-.aside-block + .aside-block {
-  border-top-color: var(--terracotta);
-}
-
-.aside-block h2 {
+.result-panel__title {
   margin: 7px 0 13px;
   font-family: var(--serif);
   font-size: 20px;
@@ -431,33 +469,50 @@ function removeFile(index) {
   line-height: 1.5;
 }
 
-.aside-block p {
-  color: var(--ink-soft);
-  font-size: 18px;
-  line-height: 1.85;
+.result-empty {
+  padding: 14px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+  background: rgba(242, 241, 236, 0.52);
+  color: var(--ink-mute);
+  font-size: 16px;
+  line-height: 1.8;
 }
 
-.step-list {
-  display: grid;
-  gap: 14px;
-  list-style: none;
+.result-card {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: rgba(242, 241, 236, 0.56);
 }
 
-.step-list li {
-  display: grid;
-  grid-template-columns: 22px 1fr;
-  gap: 7px;
+.result-card__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
 }
 
-.step-list span {
-  color: var(--terracotta);
-  font-size: 18px;
-  letter-spacing: 0.08em;
+.result-card__head strong {
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.step-list p {
-  font-size: 18px;
-  line-height: 1.75;
+.result-thumb {
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: 4px;
+  object-fit: cover;
+}
+
+.file-card__status--done {
+  color: var(--accent-strong);
 }
 
 @media (max-width: 900px) {
@@ -467,7 +522,7 @@ function removeFile(index) {
   }
 
   .upload-aside {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr;
     gap: 24px;
   }
 }

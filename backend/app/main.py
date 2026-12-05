@@ -1,16 +1,19 @@
 from __future__ import annotations
 
+import io
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
 from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
+
+from ml import predict as pattern_predict, model_available
 
 from .config import API_TITLE, API_VERSION, DEMO_USERNAME, PROJECT_ROOT
 from .database import Base, SessionLocal, engine, get_db
@@ -568,6 +571,58 @@ def serve_image(image_id: int, db: Session = Depends(get_db)):
         headers={"Cache-Control": "public, max-age=86400"},
         filename=path.name,
     )
+
+
+@app.post("/api/recognize")
+async def recognize_pattern(
+    file: UploadFile = File(..., description="待识别的纹样图片"),
+    db: Session = Depends(get_db),
+):
+    """上传纹样图片，自动识别分类并返回同类型匹配纹样"""
+    if not model_available():
+        raise HTTPException(
+            status_code=503,
+            detail="分类模型未就绪，请先运行训练脚本完成模型训练"
+        )
+
+    # 校验文件类型
+    allowed_types = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/bmp"}
+    if file.content_type not in allowed_types:
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持 JPG/PNG/WebP/BMP 格式的图片文件"
+        )
+
+    # 读取并校验图片（最大10MB）
+    file_bytes = await file.read()
+    max_size = 10 * 1024 * 1024
+    if len(file_bytes) > max_size:
+        raise HTTPException(status_code=400, detail="图片大小不能超过10MB")
+
+    try:
+        with Image.open(io.BytesIO(file_bytes)) as img:
+            predictions = pattern_predict(img, top_k=3)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="图片文件损坏或无法正常解析") from exc
+
+    # 查询top1类别对应的同类型纹样
+    top_label = predictions[0]["label"]
+    match_rows = db.scalars(
+        select(Pattern)
+        .where(
+            Pattern.motif_type == top_label,
+            Pattern.has_image.is_(True),
+            Pattern.status == "confirmed",
+        )
+        .options(selectinload(Pattern.images), selectinload(Pattern.tags))
+        .limit(8)
+    ).all()
+
+    return {
+        "predictions": predictions,
+        "topLabel": top_label,
+        "matches": [serialize_pattern(item) for item in match_rows],
+    }
 
 
 @app.get("/api/tags")
