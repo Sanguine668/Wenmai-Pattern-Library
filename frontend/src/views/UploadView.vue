@@ -100,6 +100,12 @@ function goDetail(id) {
 function removeFile(index) {
   files.value.splice(index, 1)
 }
+
+function reupload() {
+  files.value = []
+  interfaceNotice.value = ''
+  fileInput.value?.click()
+}
 </script>
 
 <template>
@@ -118,57 +124,36 @@ function removeFile(index) {
       <div class="upload-layout">
         <section class="upload-main">
           <input ref="fileInput" type="file" accept="image/*" multiple hidden @change="onFileChange" />
-          <button
+          <div
             class="dropzone"
-            :class="{ 'is-dragging': isDragOver }"
-            @click="fileInput?.click()"
+            :class="{ 'is-dragging': isDragOver, 'has-image': files.length > 0 }"
             @dragover.prevent="isDragOver = true"
             @dragleave.prevent="isDragOver = false"
             @drop.prevent="onDrop"
           >
-            <span class="dropzone__icon"><AppIcon name="upload" :size="28" /></span>
-            <strong>把纹样图片放到这里</strong>
-            <span>点击选择文件，或拖拽 / Ctrl+V 粘贴</span>
-            <small>JPG、PNG、WEBP；可一次放入多张</small>
-          </button>
-
-          <div v-if="files.length" class="file-section">
-            <div class="file-section__head">
-              <div>
-                <p class="eyebrow">QUEUE / 待处理</p>
-                <h2>{{ files.length }} 张图片</h2>
-              </div>
-              <button class="btn btn--primary" :disabled="!canRecognize" @click="recognize">
-                {{ recognizing ? '识别中…' : '开始识别' }}
+            <template v-if="!files.length">
+              <button class="dropzone__empty" @click="fileInput?.click()">
+                <span class="dropzone__icon"><AppIcon name="upload" :size="28" /></span>
+                <strong>把纹样图片放到这里</strong>
+                <span>点击选择文件，或拖拽 / Ctrl+V 粘贴</span>
+                <small>JPG、PNG、WEBP；可一次放入多张</small>
               </button>
-            </div>
-
-            <div v-if="interfaceNotice" class="interface-note">
-              {{ interfaceNotice }}
-            </div>
-
-            <div class="file-grid">
-              <article v-for="(item, index) in files" :key="index" class="file-card">
-                <div class="file-card__image">
-                  <img :src="item.preview" :alt="item.file.name" />
-                </div>
-                <div class="file-card__body">
-                  <div class="file-card__title">
-                    <strong>{{ item.file.name }}</strong>
-                    <button class="remove-btn" @click="removeFile(index)">
-                      <AppIcon name="close" :size="14" />
-                    </button>
-                  </div>
-                  <div v-if="item.status === 'pending'" class="file-card__status">
-                    待识别
-                  </div>
-                  <div v-else-if="item.result" class="file-card__status file-card__status--done">
-                    已识别 · 结果见右侧
-                  </div>
-                </div>
-              </article>
-            </div>
+            </template>
+            <template v-else>
+              <img :src="files[0].preview" :alt="files[0].file.name" class="dropzone__preview" />
+              <div class="dropzone__actions">
+                <button class="btn btn--primary" :disabled="!canRecognize" @click="recognize">
+                  {{ recognizing ? '识别中…' : '开始识别' }}
+                </button>
+                <button class="text-link" @click="reupload">
+                  <AppIcon name="upload" :size="16" />
+                  重新上传
+                </button>
+              </div>
+            </template>
           </div>
+
+          <div v-if="interfaceNotice" class="interface-note">{{ interfaceNotice }}</div>
         </section>
 
         <aside class="upload-aside">
@@ -230,13 +215,19 @@ function removeFile(index) {
 
 .upload-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 330px;
-  gap: 56px;
-  align-items: start;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 40px;
+  align-items: stretch;
+}
+
+.upload-main {
+  display: flex;
+  flex-direction: column;
 }
 
 .dropzone {
   display: grid;
+  flex: 1;
   width: 100%;
   min-height: 330px;
   place-items: center;
@@ -254,6 +245,44 @@ function removeFile(index) {
 .dropzone.is-dragging {
   border-color: var(--terracotta);
   background: rgba(49, 87, 97, 0.12);
+}
+
+.dropzone__empty {
+  display: grid;
+  width: 100%;
+  min-height: 330px;
+  place-items: center;
+  align-content: center;
+  gap: 9px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+
+.dropzone.has-image {
+  display: flex;
+  flex-direction: column;
+  padding: 16px;
+  gap: 14px;
+}
+
+.dropzone__preview {
+  flex: 1 1 0;
+  width: 100%;
+  height: 0;
+  min-height: 0;
+  border-radius: var(--radius-sm);
+  object-fit: contain;
+  background: rgba(0, 0, 0, 0.04);
+}
+
+.dropzone__actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
 }
 
 .dropzone__icon {
@@ -453,7 +482,7 @@ function removeFile(index) {
 .upload-aside {
   display: grid;
   gap: 24px;
-  align-items: start;
+  align-items: stretch;
 }
 
 .result-panel {
