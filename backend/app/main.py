@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import io
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
@@ -12,11 +14,29 @@ from sqlalchemy import case, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from .config import API_TITLE, API_VERSION, DEMO_USERNAME, PROJECT_ROOT
+from .config import (
+    API_TITLE,
+    API_VERSION,
+    DEMO_USERNAME,
+    GENERATION_DIR,
+    PATTERN_UPLOAD_DIR,
+    PRODUCT_DIR,
+    PROJECT_ROOT,
+    TILE_DIR,
+)
 from .database import Base, SessionLocal, engine, get_db
 from .deps import get_current_user, get_optional_user, require_admin
+from .diffusion import status as diffusion_status
+from .generation import (
+    CROP_DIR,
+    SIZES,
+    extract_pattern_crop,
+    run_generation,
+    serialize_generation,
+    _reference_image_path,
+)
 from .importer import ensure_admin_user, ensure_demo_user, import_master_data
-from .models import BrowseLog, Favorite, Pattern, PatternImage, Tag, User
+from .models import BrowseLog, Favorite, GenerationTask, Pattern, PatternImage, PatternTile, Tag, User
 from .ratelimit import (
     clear_failures,
     login_key,
@@ -25,6 +45,7 @@ from .ratelimit import (
 )
 from .schemas import (
     ChatRequest,
+    GenerationCreate,
     LoginRequest,
     PatternPatch,
     PatternWrite,
@@ -149,16 +170,12 @@ def health(db: Session = Depends(get_db)):
     }
 
 
-# ---------- 第三章：RAG 智能问答 ----------
-
-
 @app.post("/api/chat")
 def chat(
     payload: ChatRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """纹脉助手问答：混合检索馆藏档案，返回带引用编号的回答。"""
     history = [turn.model_dump() for turn in (payload.history or [])]
     return get_rag_service().answer(
         db,
@@ -170,13 +187,11 @@ def chat(
 
 @app.get("/api/chat/status")
 def chat_status(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    """返回索引规模、向量后端与生成模型配置，便于排查与演示。"""
     return get_rag_service().status(db)
 
 
 @app.post("/api/chat/reindex")
 def chat_reindex(db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    """管理员手动重建索引（档案批量导入后使用）。"""
     service = get_rag_service()
     service.invalidate()
     return {"status": "ok", **service.status(db)}
@@ -462,6 +477,24 @@ def list_patterns(
     }
 
 
+@app.get("/api/patterns/{pattern_id}/pattern-crop")
+def pattern_crop(pattern_id: str, db: Session = Depends(get_db)):
+    pattern = get_pattern_or_404(db, pattern_id)
+    path = _reference_image_path(pattern)
+    if path is None:
+        raise HTTPException(status_code=404, detail="该档案暂无可用图片")
+    CROP_DIR.mkdir(parents=True, exist_ok=True)
+    cache_path = CROP_DIR / f"{pattern.id}.jpg"
+    if not cache_path.is_file():
+        crop = extract_pattern_crop(path).convert("RGB")
+        crop.save(cache_path, "JPEG", quality=88, optimize=True)
+    return FileResponse(
+        cache_path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @app.get("/api/patterns/{pattern_id}")
 def get_pattern(pattern_id: str, db: Session = Depends(get_db)):
     pattern = get_pattern_or_404(db, pattern_id)
@@ -562,6 +595,229 @@ def delete_pattern(
     db.commit()
 
 
+@app.get("/api/tiles")
+def list_pattern_tiles(
+    motif: str | None = None,
+    limit: int = Query(default=24, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    stmt = select(PatternTile).where(PatternTile.is_active.is_(True))
+    if motif:
+        stmt = stmt.where(PatternTile.motif_type == motif)
+    rows = db.scalars(stmt.order_by(PatternTile.id).limit(limit)).all()
+    return {
+        "items": [
+            {
+                "id": item.id,
+                "name": item.name,
+                "motif": item.motif_type,
+                "dynasty": item.dynasty,
+                "carrier": item.carrier,
+                "image": f"/api/tile-assets/{item.id}",
+                "sourcePatternId": item.source_pattern_id,
+            }
+            for item in rows
+        ]
+    }
+
+
+@app.get("/api/tile-assets/{tile_id}")
+def pattern_tile_asset(tile_id: int, db: Session = Depends(get_db)):
+    tile = db.get(PatternTile, tile_id)
+    if tile is None or not tile.is_active:
+        raise HTTPException(status_code=404, detail="纹样切片不存在")
+    path = (PROJECT_ROOT / tile.image_path).resolve()
+    if not path.is_relative_to(PROJECT_ROOT) or not path.is_file():
+        raise HTTPException(status_code=404, detail="纹样切片文件不存在")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.post("/api/tiles", status_code=201)
+async def create_pattern_tile(
+    file: UploadFile = File(...),
+    name: str = Form(...),
+    motif_type: str = Form("花卉纹"),
+    dynasty: str = Form("年代未定"),
+    carrier: str = Form("织锦"),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="请上传图片文件")
+    raw = await file.read(12 * 1024 * 1024 + 1)
+    if len(raw) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="纹样切片不能超过 12MB")
+    try:
+        with Image.open(io.BytesIO(raw)) as probe:
+            probe.verify()
+        with Image.open(io.BytesIO(raw)) as source:
+            image = ImageOps.exif_transpose(source).convert("RGBA")
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="图片无法解析") from error
+    image.thumbnail((1200, 1200), Image.Resampling.LANCZOS)
+    TILE_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"{uuid4().hex}.png"
+    image.save(TILE_DIR / filename, "PNG", optimize=True)
+    tile = PatternTile(
+        name=name.strip()[:256] or "未命名纹样切片",
+        motif_type=motif_type.strip()[:64] or "其他",
+        dynasty=dynasty.strip()[:64] or "年代未定",
+        carrier=carrier.strip()[:64] or "织锦",
+        image_path=f"data/pattern_tiles/{filename}",
+        created_by=user.id,
+        is_active=True,
+    )
+    db.add(tile)
+    db.commit()
+    db.refresh(tile)
+    return {"id": tile.id, "name": tile.name, "image": f"/api/tile-assets/{tile.id}"}
+
+
+@app.post("/api/generations/pattern-upload", status_code=201)
+async def upload_pattern_image(
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+):
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="请上传图片文件")
+    raw = await file.read(12 * 1024 * 1024 + 1)
+    if len(raw) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="纹样图片不能超过 12MB")
+    try:
+        with Image.open(io.BytesIO(raw)) as probe:
+            probe.verify()
+        with Image.open(io.BytesIO(raw)) as source:
+            image = ImageOps.exif_transpose(source).convert("RGBA")
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="图片无法解析") from error
+    image.thumbnail((1400, 1400), Image.Resampling.LANCZOS)
+    PATTERN_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"{uuid4().hex}.png"
+    image.save(PATTERN_UPLOAD_DIR / filename, "PNG", optimize=True)
+    return {"filename": filename, "width": image.width, "height": image.height}
+
+
+@app.post("/api/generations/product-upload", status_code=201)
+async def upload_product_image(
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+):
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="请上传图片文件")
+    raw = await file.read(12 * 1024 * 1024 + 1)
+    if len(raw) > 12 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="产品图片不能超过 12MB")
+    try:
+        with Image.open(io.BytesIO(raw)) as probe:
+            probe.verify()
+        with Image.open(io.BytesIO(raw)) as source:
+            image = ImageOps.exif_transpose(source).convert("RGB")
+    except Exception as error:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="图片无法解析") from error
+    image.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+    PRODUCT_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"{uuid4().hex}.jpg"
+    image.save(PRODUCT_DIR / filename, "JPEG", quality=92, optimize=True)
+    return {"filename": filename, "width": image.width, "height": image.height}
+
+
+@app.post("/api/generations", status_code=202)
+def create_generation(
+    payload: GenerationCreate,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    sizes = SIZES.get(payload.mode, {})
+    if payload.size not in sizes:
+        payload.size = next(iter(sizes))
+    if payload.product_asset and not re.fullmatch(r"[A-Za-z0-9_-]+\.jpg", payload.product_asset):
+        raise HTTPException(status_code=400, detail="产品图片标识无效")
+    if payload.product_asset and not (PRODUCT_DIR / payload.product_asset).is_file():
+        raise HTTPException(status_code=400, detail="产品图片不存在，请重新上传")
+    if payload.pattern_asset and not re.fullmatch(r"[A-Za-z0-9_-]+\.png", payload.pattern_asset):
+        raise HTTPException(status_code=400, detail="纹样图片标识无效")
+    if payload.pattern_asset and not (PATTERN_UPLOAD_DIR / payload.pattern_asset).is_file():
+        raise HTTPException(status_code=400, detail="纹样图片不存在，请重新裁切")
+    tile = None
+    if payload.tile_id is not None:
+        tile = db.get(PatternTile, payload.tile_id)
+        if tile is None or not tile.is_active:
+            raise HTTPException(status_code=400, detail="预置纹样切片不存在")
+    task = GenerationTask(
+        user_id=user.id,
+        mode=payload.mode,
+        motif=payload.motif,
+        style=payload.style,
+        size=payload.size,
+        quality=payload.quality,
+        params_json={
+            "mode": payload.mode,
+            "motif": payload.motif,
+            "style": payload.style,
+            "size": payload.size,
+            "quality": payload.quality,
+            "colors": payload.colors,
+            "referenceId": payload.reference_id,
+            "seed": payload.seed,
+            "productAsset": payload.product_asset,
+            "productCorners": payload.product_corners,
+            "patternAsset": payload.pattern_asset,
+            "tileId": payload.tile_id,
+        },
+        status="queued",
+    )
+    db.add(task)
+    db.commit()
+    db.refresh(task)
+    background_tasks.add_task(run_generation, task.id)
+    return serialize_generation(task)
+
+
+@app.get("/api/generations")
+def list_generations(
+    limit: int = Query(default=8, ge=1, le=30),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    rows = db.scalars(
+        select(GenerationTask)
+        .where(GenerationTask.user_id == user.id)
+        .order_by(GenerationTask.created_at.desc(), GenerationTask.id.desc())
+        .limit(limit)
+    ).all()
+    return {"items": [serialize_generation(item) for item in rows]}
+
+
+@app.get("/api/generations/model-status")
+def generation_model_status():
+    return diffusion_status()
+
+
+@app.get("/api/generations/{task_id}")
+def get_generation(
+    task_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    task = db.get(GenerationTask, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="生成任务不存在")
+    if task.user_id != user.id and not user.is_admin:
+        raise HTTPException(status_code=403, detail="无权查看该生成任务")
+    return serialize_generation(task)
+
+
+@app.get("/api/generation-assets/{filename}")
+def generation_asset(filename: str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.png", filename):
+        raise HTTPException(status_code=404, detail="生成图片不存在")
+    path = GENERATION_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="生成图片不存在")
+    return FileResponse(path, media_type="image/png")
+
+
 @app.get("/api/images/{image_id}")
 def serve_image(image_id: int, db: Session = Depends(get_db)):
     image = db.get(PatternImage, image_id)
@@ -604,6 +860,67 @@ def serve_image(image_id: int, db: Session = Depends(get_db)):
         headers={"Cache-Control": "public, max-age=86400"},
         filename=path.name,
     )
+
+
+@app.post("/api/recognize")
+async def recognize_pattern(
+    file: UploadFile = File(..., description="待识别的纹样图片"),
+    db: Session = Depends(get_db),
+):
+    """上传纹样图片，自动识别分类并返回同类型匹配纹样。"""
+    allowed_types = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/bmp"}
+    if file.content_type not in allowed_types:
+        raise HTTPException(status_code=400, detail="仅支持 JPG/PNG/WebP/BMP 格式的图片文件")
+    file_bytes = await file.read(10 * 1024 * 1024 + 1)
+    if len(file_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="图片大小不能超过10MB")
+    try:
+        with Image.open(io.BytesIO(file_bytes)) as img:
+            try:
+                from ml import model_available, predict as pattern_predict
+                from ml.fallback import predict_fallback
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(
+                    status_code=503,
+                    detail="识别模块未安装，请安装 torch、torchvision 后重启后端",
+                ) from exc
+            if model_available():
+                predictions = pattern_predict(img, top_k=3)
+                provider = "vit"
+            else:
+                predictions = predict_fallback(db, img, top_k=3)
+                provider = "resnet18-fallback"
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="图片文件损坏或无法正常解析") from exc
+
+    top_label = predictions[0]["label"]
+    match_rows = db.scalars(
+        select(Pattern)
+        .where(
+            Pattern.motif_type == top_label,
+            Pattern.has_image.is_(True),
+            Pattern.status == "confirmed",
+        )
+        .options(selectinload(Pattern.images), selectinload(Pattern.tags))
+        .limit(8)
+    ).all()
+    return {
+        "predictions": predictions,
+        "topLabel": top_label,
+        "provider": provider,
+        "matches": [serialize_pattern(item) for item in match_rows],
+    }
+
+
+@app.get("/api/me/recommendations")
+def my_recommendations(
+    limit: int = Query(6, ge=1, le=20),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    return recommend(db, user, limit)
 
 
 @app.get("/api/tags")

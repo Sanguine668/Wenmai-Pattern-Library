@@ -83,7 +83,6 @@ class Pattern(Base):
 
 class PatternImage(Base):
     __tablename__ = "pattern_images"
-
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     pattern_id: Mapped[str] = mapped_column(
         String(128), ForeignKey("patterns.id", ondelete="CASCADE"), index=True
@@ -117,6 +116,51 @@ class Tag(Base):
     )
 
 
+class GenerationTask(Base):
+    __tablename__ = "generation_tasks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    mode: Mapped[str] = mapped_column(String(32), nullable=False, default="basic")
+    motif: Mapped[str] = mapped_column(String(64), nullable=False, default="其他")
+    style: Mapped[str] = mapped_column(String(64), nullable=False, default="新中式")
+    size: Mapped[str] = mapped_column(String(32), nullable=False, default="1:1")
+    quality: Mapped[str] = mapped_column(String(16), nullable=False, default="fine")
+    prompt: Mapped[str | None] = mapped_column(Text)
+    params_json: Mapped[dict | None] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="queued", index=True)
+    result_path: Mapped[str | None] = mapped_column(Text)
+    self_check_json: Mapped[dict | None] = mapped_column(JSON)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now()
+    )
+
+    user: Mapped[User] = relationship(back_populates="generations")
+
+
+class PatternTile(Base):
+    __tablename__ = "pattern_tiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(256), nullable=False)
+    motif_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    dynasty: Mapped[str] = mapped_column(String(64), nullable=False, default="年代未定")
+    carrier: Mapped[str] = mapped_column(String(64), nullable=False, default="织锦")
+    image_path: Mapped[str] = mapped_column(Text, nullable=False)
+    source_pattern_id: Mapped[str | None] = mapped_column(
+        String(128), ForeignKey("patterns.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -133,6 +177,9 @@ class User(Base):
         back_populates="user", cascade="all, delete-orphan"
     )
     browse_logs: Mapped[list[BrowseLog]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    generations: Mapped[list[GenerationTask]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
 

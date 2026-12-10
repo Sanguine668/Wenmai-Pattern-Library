@@ -18,6 +18,9 @@ os.environ["WENMAI_JWT_SECRET"] = "test-secret-do-not-use-in-production"
 os.environ["WENMAI_ADMIN_USERNAME"] = "admin"
 os.environ["WENMAI_ADMIN_PASSWORD"] = "admin123456"
 os.environ["WENMAI_TOKEN_MINUTES"] = "60"
+os.environ["WENMAI_SD_MODEL_DIR"] = str(Path(tempfile.gettempdir()) / "wenmai-test-no-model")
+os.environ["WENMAI_RAG_EMBED_BACKEND"] = "tfidf"
+os.environ["WENMAI_LLM_API_KEY"] = ""
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

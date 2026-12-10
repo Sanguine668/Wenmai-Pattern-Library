@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppIcon from './AppIcon.vue'
 import { useAuth } from '../lib/auth'
@@ -13,6 +13,10 @@ const open = ref(false)
 const input = ref('')
 const thinking = ref(false)
 const body = ref(null)
+const panel = ref(null)
+const panelPosition = ref(null)
+const dragging = ref(false)
+const dragOffset = ref({ x: 0, y: 0 })
 const backend = ref('')
 const messages = ref([
   {
@@ -151,18 +155,77 @@ function openLink(link) {
     open.value = false
   }
 }
+
+const panelStyle = computed(() => {
+  if (!panelPosition.value) return {}
+  return {
+    left: `${panelPosition.value.left}px`,
+    top: `${panelPosition.value.top}px`,
+    right: 'auto',
+    bottom: 'auto',
+  }
+})
+
+function clampPanelPosition(left, top) {
+  if (!panel.value) return { left, top }
+  const width = panel.value.offsetWidth
+  const height = panel.value.offsetHeight
+  const margin = 8
+  return {
+    left: Math.min(Math.max(margin, left), Math.max(margin, window.innerWidth - width - margin)),
+    top: Math.min(Math.max(margin, top), Math.max(margin, window.innerHeight - height - margin)),
+  }
+}
+
+function movePanel(event) {
+  if (!dragging.value) return
+  const next = clampPanelPosition(
+    event.clientX - dragOffset.value.x,
+    event.clientY - dragOffset.value.y,
+  )
+  panelPosition.value = next
+}
+
+function stopPanelDrag() {
+  dragging.value = false
+  window.removeEventListener('pointermove', movePanel)
+  window.removeEventListener('pointerup', stopPanelDrag)
+}
+
+function startPanelDrag(event) {
+  if (!panel.value || event.target.closest('button')) return
+  event.preventDefault()
+  const rect = panel.value.getBoundingClientRect()
+  dragOffset.value = { x: event.clientX - rect.left, y: event.clientY - rect.top }
+  panelPosition.value = { left: rect.left, top: rect.top }
+  dragging.value = true
+  window.addEventListener('pointermove', movePanel)
+  window.addEventListener('pointerup', stopPanelDrag, { once: true })
+}
+
+function keepPanelVisible() {
+  if (!panelPosition.value || !panel.value) return
+  panelPosition.value = clampPanelPosition(panelPosition.value.left, panelPosition.value.top)
+}
+
+window.addEventListener('resize', keepPanelVisible)
+
+onBeforeUnmount(() => {
+  stopPanelDrag()
+  window.removeEventListener('resize', keepPanelVisible)
+})
 </script>
 
 <template>
   <div class="assistant">
     <transition name="panel">
-      <section v-if="open" class="assistant-panel" aria-label="纹脉助手">
-        <header class="assistant-head">
+      <section v-if="open" ref="panel" class="assistant-panel" :style="panelStyle" aria-label="纹脉助手">
+        <header class="assistant-head" title="拖动窗口" @pointerdown="startPanelDrag">
           <div>
             <span class="eyebrow">ASSISTANT / 纹脉助手</span>
             <strong>{{ status }}</strong>
           </div>
-          <button class="icon-button" aria-label="关闭助手" @click="open = false">
+          <button class="icon-button" aria-label="关闭助手" @pointerdown.stop @click="open = false">
             <AppIcon name="close" :size="18" />
           </button>
         </header>
@@ -237,9 +300,9 @@ function openLink(link) {
 }
 
 .assistant-panel {
-  position: absolute;
-  right: 0;
-  bottom: 55px;
+  position: fixed;
+  right: 24px;
+  bottom: 80px;
   display: flex;
   width: min(430px, calc(100vw - 32px));
   height: min(620px, calc(100vh - 120px));
@@ -261,6 +324,13 @@ function openLink(link) {
   border-bottom: 1px solid var(--line);
   background: var(--moss-deep);
   color: var(--paper-soft);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.assistant-head:active {
+  cursor: grabbing;
 }
 
 .assistant-head div {

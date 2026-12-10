@@ -9,20 +9,15 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-def _load_dotenv() -> None:
-    """读取 backend/.env 与 backend/.env.local（后者优先），已存在的环境变量不覆盖。
-
-    只支持 KEY=VALUE、# 注释、成对引号这三种写法，不引入 python-dotenv 依赖。
-    本地密钥文件已在 .gitignore 中，不会进仓库。
-    """
+def _load_local_env() -> None:
+    """读取 backend/.env 与 backend/.env.local，不覆盖已有环境变量。"""
     for name in (".env", ".env.local"):
         path = PROJECT_ROOT / "backend" / name
         if not path.is_file():
             continue
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
-        except OSError as error:
-            print(f"[config] 读取 {path} 失败：{error}", file=sys.stderr, flush=True)
+        except OSError:
             continue
         for line in lines:
             entry = line.strip()
@@ -35,7 +30,7 @@ def _load_dotenv() -> None:
                 os.environ[key] = value
 
 
-_load_dotenv()
+_load_local_env()
 
 DATA_FILE = PROJECT_ROOT / "data_master" / "all_records_final_annotated.csv"
 DATABASE_DIR = PROJECT_ROOT / "data"
@@ -43,6 +38,11 @@ DATABASE_DIR.mkdir(parents=True, exist_ok=True)
 DEFAULT_DATABASE_URL = f"sqlite:///{(DATABASE_DIR / 'wenmai.db').as_posix()}"
 DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
 DEMO_USERNAME = os.getenv("DEMO_USERNAME", "demo")
+GENERATION_DIR = PROJECT_ROOT / "data" / "generations"
+PRODUCT_DIR = PROJECT_ROOT / "data" / "product_uploads"
+PATTERN_UPLOAD_DIR = PROJECT_ROOT / "data" / "pattern_uploads"
+TILE_DIR = PROJECT_ROOT / "data" / "pattern_tiles"
+GENERATION_PROVIDER = os.getenv("WENMAI_GENERATION_PROVIDER", "procedural")
 API_TITLE = "中华纹脉资源库 API"
 API_VERSION = "1.0.0"
 
@@ -100,21 +100,16 @@ ADMIN_PASSWORD_FILE = DATABASE_DIR / "admin-initial-password.txt"
 ADMIN_DISPLAY_NAME = os.getenv("WENMAI_ADMIN_DISPLAY_NAME", "系统管理员")
 ADMIN_EMAIL = os.getenv("WENMAI_ADMIN_EMAIL", "admin@wenmai.local")
 
-# ---------- RAG 智能问答（第三章） ----------
-
-# 向量后端：auto 优先 BGE，装不上自动降级 TF-IDF；可选 bge / tfidf
+# RAG 智能问答
 RAG_EMBED_BACKEND = os.getenv("WENMAI_RAG_EMBED_BACKEND", "auto").strip().lower()
 RAG_EMBED_MODEL = os.getenv("WENMAI_RAG_EMBED_MODEL", "BAAI/bge-small-zh-v1.5")
-# 精排默认关闭：Cross-Encoder 需另下模型，打开前请确认已安装 sentence-transformers
 RAG_ENABLE_RERANK = os.getenv("WENMAI_RAG_ENABLE_RERANK", "0").strip() in {"1", "true", "True"}
 RAG_RERANK_MODEL = os.getenv("WENMAI_RAG_RERANK_MODEL", "BAAI/bge-reranker-base")
-
 RAG_RECALL_K = int(os.getenv("WENMAI_RAG_RECALL_K", "20"))
 RAG_TOP_K = int(os.getenv("WENMAI_RAG_TOP_K", "6"))
 RAG_RRF_K = int(os.getenv("WENMAI_RAG_RRF_K", "60"))
 RAG_MAX_CONTEXT_CHARS = int(os.getenv("WENMAI_RAG_MAX_CONTEXT_CHARS", "2600"))
 
-# 生成模型：任意 OpenAI 兼容接口（DeepSeek / 通义 / 豆包 / OpenAI）
 LLM_BASE_URL = os.getenv("WENMAI_LLM_BASE_URL", "https://api.deepseek.com/v1").rstrip("/")
 LLM_API_KEY = os.getenv("WENMAI_LLM_API_KEY", "").strip()
 LLM_MODEL = os.getenv("WENMAI_LLM_MODEL", "deepseek-chat")

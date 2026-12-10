@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import re
+from typing import Literal
+
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 
@@ -37,8 +40,6 @@ class ChatTurn(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    """纹脉助手的提问请求。history 只保留最近几轮，用于指代消解。"""
-
     question: str = Field(min_length=1, max_length=500)
     history: list[ChatTurn] | None = None
     top_k: int | None = Field(default=None, ge=1, le=10)
@@ -104,4 +105,43 @@ class UserPatch(BaseModel):
     password: str | None = Field(default=None, min_length=6, max_length=128)
     is_admin: bool | None = None
     is_active: bool | None = None
+
+
+class GenerationCreate(BaseModel):
+    mode: Literal["basic", "wallpaper", "product"] = "basic"
+    motif: str = Field(default="花卉纹", min_length=1, max_length=64)
+    style: str = Field(default="新中式", min_length=1, max_length=64)
+    size: str = Field(default="1:1", max_length=16)
+    quality: Literal["preview", "fine"] = "fine"
+    colors: list[str] = Field(default_factory=list, max_length=3)
+    reference_id: str | None = Field(default=None, max_length=128)
+    seed: int | None = Field(default=None, ge=0, le=2**31 - 1)
+    product_asset: str | None = Field(default=None, max_length=128)
+    product_corners: list[list[float]] | None = None
+    pattern_asset: str | None = Field(default=None, max_length=128)
+    tile_id: int | None = Field(default=None, ge=1)
+
+    @field_validator("colors")
+    @classmethod
+    def validate_colors(cls, values: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for value in values:
+            color = value.strip().upper()
+            if not re.fullmatch(r"#[0-9A-F]{6}", color):
+                raise ValueError("颜色必须是 #RRGGBB 格式")
+            if color not in cleaned:
+                cleaned.append(color)
+        return cleaned
+
+    @field_validator("product_corners")
+    @classmethod
+    def validate_product_corners(cls, values):
+        if values is None:
+            return values
+        if len(values) != 4:
+            raise ValueError("产品范围需要四个角点")
+        for point in values:
+            if len(point) != 2 or any(value < 0 or value > 1 for value in point):
+                raise ValueError("产品角点必须是 0 到 1 的归一化坐标")
+        return values
 
