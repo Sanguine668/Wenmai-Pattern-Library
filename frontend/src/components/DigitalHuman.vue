@@ -44,7 +44,7 @@ function resetConversation() {
   nextTick(() => scrollToBottom())
 }
 
-const quickQuestions = ['云纹相关馆藏（列示例）', '清代瓷器纹样（列示例）', '花卉纹常见载体']
+const quickQuestions = ['云纹相关的馆藏有哪些？', '花卉纹常见在什么载体上？']
 const status = computed(() => backend.value || '馆藏知识库')
 const history = computed(() =>
   messages.value
@@ -275,6 +275,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div class="assistant-quick">
+          <span class="assistant-quick__label">试着问：</span>
           <button v-for="question in quickQuestions" :key="question" @click="useQuick(question)">
             {{ question }}
           </button>
@@ -479,8 +480,15 @@ onBeforeUnmount(() => {
 .assistant-quick {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   padding: 0 13px 10px;
+}
+
+.assistant-quick__label {
+  color: var(--ink-mute);
+  font-size: 17px;
+  white-space: nowrap;
 }
 
 .assistant-quick button {
