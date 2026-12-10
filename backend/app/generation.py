@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from .config import DEMO_USERNAME, GENERATION_DIR, PATTERN_UPLOAD_DIR, PRODUCT_DIR, PROJECT_ROOT
 from .database import SessionLocal
+from .design import create_design, render_svg
 from .diffusion import (
     active_model,
     build_prompt as build_diffusion_prompt,
@@ -973,6 +974,19 @@ def _self_check(image: Image.Image, payload, palette) -> dict:
     }
 
 
+def _render_design_direct(width, height, palette, crop, quality):
+    """多模态模型给出的矢量设计直接铺进输出格式，不再套程序化圆章模板。"""
+    canvas = _background(width, height, palette, "paper", 0)
+    pattern = ImageOps.fit(crop.convert("RGBA"), (width, height), Image.Resampling.LANCZOS)
+    if pattern.getchannel("A").getextrema()[0] < 255:
+        canvas = canvas.convert("RGBA")
+        canvas.alpha_composite(pattern)
+        canvas = canvas.convert("RGB")
+    else:
+        canvas = Image.blend(canvas.convert("RGB"), pattern.convert("RGB"), 0.94)
+    return canvas
+
+
 def render_generation(
     payload,
     palette,
@@ -993,6 +1007,9 @@ def render_generation(
     width, height = SIZES[payload.mode].get(payload.size, next(iter(SIZES[payload.mode].values())))
     composition = choose_composition(payload.mode, payload.motif, quality)
     kind = MOTIF_KINDS.get(payload.motif, "wave")
+    if getattr(payload, "design_direct", False) and reference_crop is not None:
+        image = _render_design_direct(width, height, palette, reference_crop, quality)
+        return image, _self_check(image, payload, palette)
     if reference_crop is not None:
         if payload.mode == "basic":
             image = _render_reference_basic(width, height, palette, reference_crop, quality)
@@ -1095,6 +1112,44 @@ def run_generation(task_id: int) -> None:
             base_seed = task.params_json.get("seed")
             if base_seed is None:
                 base_seed = random.SystemRandom().randint(1, 2**31 - 1)
+            design_info = None
+            if reference_crop is None and not payload.reference_id:
+                names = db.scalars(
+                    select(Pattern.name)
+                    .where(Pattern.motif_type == payload.motif, Pattern.has_image.is_(True))
+                    .limit(5)
+                ).all()
+                reference_pattern = db.scalar(
+                    select(Pattern)
+                    .where(Pattern.motif_type == payload.motif, Pattern.has_image.is_(True))
+                    .options(selectinload(Pattern.images))
+                    .limit(1)
+                )
+                reference_image = None
+                reference_path = _reference_image_path(reference_pattern)
+                if reference_path is not None:
+                    reference_image = extract_pattern_crop(reference_path, max_size=640).convert("RGB")
+                design = create_design(
+                    payload.motif,
+                    payload.style,
+                    payload.size,
+                    payload.colors,
+                    product_image=product_image,
+                    reference_image=reference_image,
+                    reference_names=list(names),
+                )
+                if design:
+                    rendered = render_svg(design["svg"], 1024, 1024)
+                    if rendered is not None:
+                        reference_crop = rendered
+                        design_info = design
+                        payload.design_direct = True
+                        params["designDirect"] = True
+                        params["designConcept"] = design["concept"]
+                        params["designPrompt"] = design["prompt"]
+                        task.params_json.update(params)
+                        task.params_json["designProvider"] = design["provider"]
+                        task.prompt = design["concept"]
             diffusion_info = {
                 "provider": "procedural",
                 "model": None,
@@ -1102,7 +1157,19 @@ def run_generation(task_id: int) -> None:
                 "steps": 0,
                 "strength": 0,
             }
-            if reference_crop is None:
+            if design_info is not None:
+                task.params_json["generationProvider"] = design_info["provider"]
+                task.params_json["generationSource"] = "multimodal-svg"
+                diffusion_info = {
+                    "provider": design_info["provider"],
+                    "model": design_info["model"],
+                    "enabled": False,
+                    "mode": "multimodal-design",
+                    "steps": 0,
+                    "strength": 0,
+                    "concept": design_info["concept"],
+                }
+            elif reference_crop is None:
                 # 不复制任何馆藏：先按“类型 + 格式 + 主色”程序化生成一张纹样底稿，
                 # 再交给扩散模型做笔触和材质变化。
                 seed_image = _render_pattern_field(
@@ -1118,7 +1185,7 @@ def run_generation(task_id: int) -> None:
                 )
                 reference_crop = seed_image.convert("RGB")
                 params["generationSource"] = "procedural-seed"
-            if reference_crop is not None and model_available():
+            if design_info is None and reference_crop is not None and model_available():
                 diff_steps = 4 if payload.quality == "preview" else 8
                 diff_strength = 0.55 if payload.quality == "preview" else 0.68
                 english_prompt = build_diffusion_prompt(
@@ -1210,6 +1277,7 @@ class _Payload:
         self.product_corners = values.get("productCorners")
         self.pattern_asset = values.get("patternAsset")
         self.tile_id = values.get("tileId")
+        self.design_direct = bool(values.get("designDirect"))
 
 
 def serialize_generation(task: GenerationTask) -> dict:

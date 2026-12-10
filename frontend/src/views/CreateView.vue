@@ -47,6 +47,7 @@ const productInput = ref(null)
 const surfaceEditor = ref(null)
 const productFile = ref(null)
 const productPreview = ref('')
+const productAspect = ref(1)
 const productCorners = ref([
   [0.2, 0.24],
   [0.8, 0.24],
@@ -58,6 +59,11 @@ const draggingCorner = ref(-1)
 let cancelled = false
 
 const availableSizes = computed(() => sizes.filter((item) => item.modes.includes(activeMode.value)))
+
+const productFrameStyle = computed(() => ({
+  width: `min(100%, ${Math.round(360 * Math.max(0.35, Math.min(3, productAspect.value)))}px)`,
+  aspectRatio: String(productAspect.value),
+}))
 
 watch(activeMode, () => {
   if (!availableSizes.value.some((item) => item.value === size.value)) {
@@ -199,6 +205,13 @@ async function onProductPicked(event) {
   productCorners.value = defaultProductCorners()
   surfaceAdjusting.value = false
   result.value = null
+  const previewImage = new Image()
+  previewImage.onload = () => {
+    if (previewImage.naturalWidth && previewImage.naturalHeight) {
+      productAspect.value = previewImage.naturalWidth / previewImage.naturalHeight
+    }
+  }
+  previewImage.src = productPreview.value
   const token = ++previewToken
   const detected = await detectProductSurface(productPreview.value)
   if (token === previewToken && productFile.value === file) {
@@ -342,7 +355,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <div class="create-layout">
+      <div class="create-layout" :class="{ 'has-result': result }">
         <section class="create-form paper-panel">
           <div class="form-heading">
             <p class="eyebrow">PARAMETERS / 参数</p>
@@ -365,7 +378,7 @@ onBeforeUnmount(() => {
               </button>
               <span v-if="productFile" class="product-file-name">{{ productFile.name }}</span>
             </div>
-            <div v-if="productPreview" ref="surfaceEditor" class="product-surface">
+            <div v-if="productPreview" ref="surfaceEditor" class="product-surface" :style="productFrameStyle">
               <img :src="productPreview" alt="上传的产品照片" draggable="false" />
               <svg class="surface-polygon" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                 <polygon :points="cornerPoints" />
@@ -461,9 +474,8 @@ onBeforeUnmount(() => {
             <p v-if="notice" class="form-notice">{{ notice }}</p>
           </div>
         </section>
-      </div>
 
-      <section v-if="result" class="result-section">
+        <section v-if="result" class="result-section">
         <div class="section-head">
           <div>
             <p class="eyebrow">OUTPUT / 生成结果</p>
@@ -477,7 +489,8 @@ onBeforeUnmount(() => {
             <p class="result-prompt">{{ result.prompt }}</p>
             <dl class="result-facts">
               <div><dt>模式</dt><dd>{{ modes.find((mode) => mode.id === result.mode)?.label }}</dd></div>
-              <div><dt>生成模型</dt><dd>{{ result.selfCheck?.diffusion?.provider === 'tiny-sd' ? 'Tiny-SD · 本地' : result.selfCheck?.diffusion?.provider === 'sd-turbo' ? 'SD-Turbo · 本地' : '程序化兜底' }}</dd></div>
+              <div><dt>生成模型</dt><dd>{{ result.selfCheck?.diffusion?.provider === 'deepseek-multimodal' ? 'DeepSeek 多模态' : result.selfCheck?.diffusion?.provider === 'tiny-sd' ? 'Tiny-SD · 本地' : result.selfCheck?.diffusion?.provider === 'sd-turbo' ? 'SD-Turbo · 本地' : '程序化兜底' }}</dd></div>
+              <div v-if="result.params?.designConcept"><dt>设计说明</dt><dd>{{ result.params.designConcept }}</dd></div>
               <div><dt>扩散步数</dt><dd>{{ result.selfCheck?.diffusion?.steps || 0 }} 步</dd></div>
               <div><dt>img2img 强度</dt><dd>{{ result.selfCheck?.diffusion?.strength || 0 }}</dd></div>
               <div><dt>构图</dt><dd>{{ compositionLabel(result.params?.composition) }}</dd></div>
@@ -494,6 +507,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </section>
+      </div>
     </div>
   </div>
 </template>
@@ -562,6 +576,23 @@ onBeforeUnmount(() => {
   padding-top: 34px;
 }
 
+.create-layout.has-result {
+  grid-template-columns: minmax(0, 520px) minmax(0, 1fr);
+  justify-content: stretch;
+  gap: 36px;
+}
+
+.create-layout.has-result .result-section {
+  position: sticky;
+  top: 96px;
+  padding-top: 0;
+}
+
+.create-layout.has-result .result-grid {
+  grid-template-columns: 1fr;
+  gap: 18px;
+}
+
 .create-form {
   padding: 28px 30px 24px;
   border-top: 4px solid var(--moss-deep);
@@ -617,8 +648,8 @@ onBeforeUnmount(() => {
   position: relative;
   overflow: hidden;
   width: 100%;
-  height: 360px;
-  margin-top: 14px;
+  height: auto;
+  margin: 14px auto 0;
   border: 1px solid var(--line);
   background: var(--paper-deep);
   line-height: 0;
@@ -628,7 +659,7 @@ onBeforeUnmount(() => {
   display: block;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   user-select: none;
 }
 
@@ -1032,6 +1063,14 @@ onBeforeUnmount(() => {
   .create-layout {
     grid-template-columns: 1fr;
     gap: 32px;
+  }
+
+  .create-layout.has-result {
+    grid-template-columns: 1fr;
+  }
+
+  .create-layout.has-result .result-section {
+    position: static;
   }
 
   .reference-panel {

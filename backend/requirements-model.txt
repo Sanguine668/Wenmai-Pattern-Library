@@ -2,3 +2,5 @@
 diffusers==0.43.0
 accelerate==1.16.0
 huggingface_hub==1.33.0
+
+resvg-py>=0.1.0
