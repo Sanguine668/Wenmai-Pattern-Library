@@ -886,12 +886,20 @@ async def recognize_pattern(
             try:
                 from ml import model_available, predict as pattern_predict
                 from ml.fallback import predict_fallback
+                from ml.gallery import available as gallery_available, predict_gallery
             except Exception as exc:  # noqa: BLE001
                 raise HTTPException(
                     status_code=503,
                     detail="识别模块未安装，请安装 torch、torchvision 后重启后端",
                 ) from exc
-            if model_available():
+            predictions = []
+            if gallery_available():
+                try:
+                    predictions = predict_gallery(db, img)
+                    provider = "resnet18-gallery"
+                except Exception:
+                    predictions = []
+            if not predictions and model_available():
                 predictions = pattern_predict(img, top_k=3)
                 try:
                     from ml.inference import current_model_name
@@ -899,7 +907,7 @@ async def recognize_pattern(
                     provider = current_model_name()
                 except Exception:
                     provider = "resnet18-all"
-            else:
+            elif not predictions:
                 predictions = predict_fallback(db, img, top_k=3)
                 provider = "resnet18-fallback"
             # 识别完成后立即释放模型，避免和生成模型同时占用内存
