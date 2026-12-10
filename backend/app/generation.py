@@ -41,9 +41,9 @@ from .models import GenerationTask, Pattern, PatternTile
 CROP_DIR = PROJECT_ROOT / "data" / "pattern_crops"
 
 SIZES = {
-    "basic": {"1:1": (1400, 1400)},
+    "basic": {"1:1": (1400, 1400), "3:4": (1200, 1600), "9:16": (1080, 1920)},
     "wallpaper": {"9:16": (1080, 1920), "16:9": (1920, 1080), "4:3": (1600, 1200)},
-    "product": {"1:1": (1400, 1400)},
+    "product": {"1:1": (1400, 1400), "3:4": (1200, 1600)},
 }
 MODE_LABELS = {"basic": "基础纹样", "wallpaper": "AI 壁纸", "product": "产品应用"}
 MOTIF_KINDS = {
@@ -73,7 +73,7 @@ COLOR_POOL = ["#9E4B3B", "#C9A85C", "#2E4A4A", "#7E8C6B", "#E8EDEC", "#8C6239"]
 
 def choose_composition(mode: str, motif: str, quality: str) -> str:
     if mode == "product":
-        return "grid"
+        return "grid" if motif in {"几何纹", "文字纹"} else "center"
     if motif in {"几何纹", "文字纹"}:
         return "grid" if mode == "wallpaper" else "stripe"
     if motif in {"缠枝/卷草纹"}:
@@ -396,23 +396,31 @@ def _render_product_upload(
         warped = ImageOps.fit(texture, (W, H), Image.Resampling.LANCZOS)
     mask = Image.new("L", (W, H), 0)
     ImageDraw.Draw(mask).polygon([(round(x), round(y)) for x, y in points], fill=255)
-    mask = mask.filter(ImageFilter.GaussianBlur(max(1, min(W, H) * 0.0025)))
-    # 用产品照片的明度压暗/提亮纹样，保留原有褶皱和光影
-    shade = product.convert("L")
+    mask = mask.filter(ImageFilter.GaussianBlur(max(2, min(W, H) * 0.008)))
+    # 用产品自身的明度塑造纹样，但不要把颜色压死；再叠加布料/器物高频细节
+    shade = ImageOps.autocontrast(product.convert("L"), cutoff=1)
     shade_rgb = Image.merge("RGB", (shade, shade, shade))
     shaded = ImageChops.multiply(warped, shade_rgb)
-    tinted = Image.blend(warped, shaded, 0.6)
+    tinted = Image.blend(warped, shaded, 0.42)
+    detail = ImageChops.subtract(product, product.filter(ImageFilter.GaussianBlur(3)))
+    detail = ImageChops.add(detail, Image.new("RGB", (W, H), (128, 128, 128)))
+    tinted = ImageChops.soft_light(tinted, detail)
+    tinted = Image.blend(tinted, product, 0.06)
     if quality == "fine":
         tinted = tinted.filter(ImageFilter.UnsharpMask(radius=1, percent=35, threshold=3))
     composite = Image.composite(tinted, product, mask)
-    # 在贴合区加一条极淡的轮廓，帮助用户确认位置
+    # 非常淡的边缘阴影，让纹样落在产品表面而不是浮在上面
+    shadow = mask.filter(ImageFilter.GaussianBlur(max(3, min(W, H) * 0.012)))
+    shadow_layer = Image.new("RGBA", (W, H), (30, 28, 24, 0))
+    shadow_layer.putalpha(shadow.point(lambda value: int(value * 0.16)))
+    composite = Image.alpha_composite(composite.convert("RGBA"), shadow_layer)
     edge = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     ImageDraw.Draw(edge).polygon(
         [(round(x), round(y)) for x, y in points],
-        outline=palette["ink"] + (55,),
+        outline=palette["ink"] + (35,),
         width=max(1, int(min(W, H) * 0.002)),
     )
-    return Image.alpha_composite(composite.convert("RGBA"), edge).convert("RGB")
+    return Image.alpha_composite(composite, edge).convert("RGB")
 
 
 def _render_reference_wallpaper(
@@ -1063,7 +1071,7 @@ def run_generation(task_id: int) -> None:
                     with Image.open(uploaded_path) as source:
                         reference_crop = ImageOps.exif_transpose(source).convert("RGBA")
                     task.params_json["referenceCrop"] = True
-            if reference_crop is None:
+            if reference_crop is None and payload.reference_id:
                 pattern = _load_pattern(db, payload)
                 reference_path = _reference_image_path(pattern)
                 if reference_path is not None:
@@ -1094,6 +1102,22 @@ def run_generation(task_id: int) -> None:
                 "steps": 0,
                 "strength": 0,
             }
+            if reference_crop is None:
+                # 不复制任何馆藏：先按“类型 + 格式 + 主色”程序化生成一张纹样底稿，
+                # 再交给扩散模型做笔触和材质变化。
+                seed_image = _render_pattern_field(
+                    900,
+                    900,
+                    palette,
+                    payload,
+                    MOTIF_KINDS.get(payload.motif, "wave"),
+                    params.get("composition", "center"),
+                    base_seed,
+                    "preview",
+                    transparent=False,
+                )
+                reference_crop = seed_image.convert("RGB")
+                params["generationSource"] = "procedural-seed"
             if reference_crop is not None and model_available():
                 diff_steps = 4 if payload.quality == "preview" else 8
                 diff_strength = 0.55 if payload.quality == "preview" else 0.68
@@ -1115,6 +1139,7 @@ def run_generation(task_id: int) -> None:
                         "provider": provider,
                         "model": active_name,
                         "enabled": True,
+                        "mode": "procedural-seed",
                         "steps": diff_steps,
                         "strength": diff_strength,
                         "promptEn": english_prompt,
@@ -1122,7 +1147,7 @@ def run_generation(task_id: int) -> None:
                         "path": active_path,
                     }
                 else:
-                    diffusion_info["error"] = "本地模型推理失败，已回退程序化纹理"
+                    diffusion_info["error"] = "本地模型推理失败，已保留程序化纹样"
             task.params_json["generationProvider"] = diffusion_info["provider"]
             task.params_json["diffusionSteps"] = diffusion_info["steps"]
             task.params_json["diffusionStrength"] = diffusion_info["strength"]

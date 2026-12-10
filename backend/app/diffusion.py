@@ -18,6 +18,7 @@ _ACTIVE_DIR: Path | None = None
 _ACTIVE_NAME = MODEL_NAME
 _LOCK = threading.Lock()
 _PIPE = None
+_TEXT_PIPE = None
 _LOAD_ERROR: str | None = None
 
 MOTIF_EN = {
@@ -175,10 +176,70 @@ def generate_variant(
             return None
 
 
+def _load_text_pipeline():
+    global _TEXT_PIPE, _LOAD_ERROR, _ACTIVE_DIR, _ACTIVE_NAME
+    if _TEXT_PIPE is not None:
+        return _TEXT_PIPE
+    if _LOAD_ERROR is not None:
+        return None
+    selected, selected_name = _select_model_dir()
+    if selected is None:
+        _LOAD_ERROR = f"模型目录不存在：{MODEL_DIR}"
+        return None
+    try:
+        import torch
+        from diffusers import AutoPipelineForText2Image
+
+        torch.set_num_threads(max(1, min(8, os.cpu_count() or 4)))
+        _TEXT_PIPE = AutoPipelineForText2Image.from_pretrained(
+            str(selected),
+            torch_dtype=torch.float32,
+            safety_checker=None,
+            requires_safety_checker=False,
+            low_cpu_mem_usage=True,
+        )
+        _TEXT_PIPE.set_progress_bar_config(disable=True)
+        _TEXT_PIPE.enable_attention_slicing()
+        _ACTIVE_DIR = selected
+        _ACTIVE_NAME = selected_name
+        return _TEXT_PIPE
+    except Exception as error:  # noqa: BLE001
+        _LOAD_ERROR = str(error)[:500]
+        return None
+
+
+def generate_from_prompt(prompt: str, steps: int, seed: int) -> Image.Image | None:
+    """不依赖馆藏切片，按纹样类型/风格直接 text2img。"""
+    with _LOCK:
+        pipe = _load_text_pipeline()
+        if pipe is None:
+            return None
+        try:
+            import torch
+
+            is_tiny = "tiny" in (_ACTIVE_NAME or "").lower()
+            generator = torch.Generator(device="cpu").manual_seed(int(seed))
+            result = pipe(
+                prompt=prompt,
+                num_inference_steps=max(4, int(steps)),
+                guidance_scale=1.0 if is_tiny else 0.0,
+                width=512,
+                height=512,
+                generator=generator,
+            ).images[0].convert("RGB")
+            if is_tiny:
+                sharp = result.filter(ImageFilter.UnsharpMask(radius=1.1, percent=80, threshold=3))
+                result = Image.blend(sharp, result, 0.55)
+            return result
+        except Exception:  # noqa: BLE001
+            return None
+
+
 def release_pipeline() -> None:
-    """释放 SD-Turbo，避免和 ViT/高分辨率渲染同时占用内存。"""
-    global _PIPE
+    """释放扩散模型，避免和识别/高分辨率渲染同时占用内存。"""
+    global _PIPE, _TEXT_PIPE
     _PIPE = None
+    _TEXT_PIPE = None
     try:
         import gc
 

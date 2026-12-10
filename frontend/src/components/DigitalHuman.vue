@@ -111,8 +111,8 @@ async function ask(question) {
       text: data.answer || '接口没有返回答案。',
       links: citations,
       caption: citations.length
-        ? `引用 ${citations.length} 条档案 · 库内 ${data.meta?.documents ?? 0} 条${generator}`
-        : `库内 ${data.meta?.documents ?? 0} 条档案`,
+        ? `引用 ${citations.length} 条 · 检索范围 ${data.meta?.documents ?? 0} 条${generator}`
+        : `检索范围 ${data.meta?.documents ?? 0} 条档案`,
     })
   } catch (error) {
     const local = localSearch(question)

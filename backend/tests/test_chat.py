@@ -39,6 +39,13 @@ def test_chat_normalizes_alias_and_extracts_entities(client, user_token):
     assert "清" in body["query"]["normalized"]
 
 
+def test_chat_counts_all_records(client, user_token):
+    body = ask(client, user_token, "馆藏记录有多少", top_k=5).json()
+    assert body["meta"]["generator"]["provider"] == "statistics"
+    assert body["statistics"]["total"] >= 2
+    assert "馆藏记录" in body["answer"]
+
+
 def test_chat_indexes_all_patterns(client, user_token):
     body = ask(client, user_token, "龙纹瓷器", top_k=5).json()
     ids = [item["pattern_id"] for item in body["citations"]]

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import { apiAsset, apiFetch } from '../lib/api'
 import { motifIndex } from '../data/patterns'
@@ -13,9 +13,11 @@ const modes = [
 
 const styles = ['新中式', '水墨', '青花', '鎏金', '剪纸', '现代几何']
 const sizes = [
-  { label: '手机竖屏 · 9:16', value: '9:16' },
-  { label: '桌面横屏 · 16:9', value: '16:9' },
-  { label: '平板 · 4:3', value: '4:3' },
+  { label: '方形 · 1:1', value: '1:1', modes: ['basic', 'wallpaper', 'product'] },
+  { label: '竖版 · 3:4', value: '3:4', modes: ['basic', 'product'] },
+  { label: '手机 · 9:16', value: '9:16', modes: ['basic', 'wallpaper'] },
+  { label: '桌面 · 16:9', value: '16:9', modes: ['wallpaper'] },
+  { label: '平板 · 4:3', value: '4:3', modes: ['wallpaper'] },
 ]
 const qualities = [
   { label: '快速预览 · SD-Turbo 4 步', value: 'preview' },
@@ -33,7 +35,7 @@ const colors = [
 const activeMode = ref('basic')
 const motif = ref('花卉纹')
 const style = ref('新中式')
-const size = ref('9:16')
+const size = ref('1:1')
 const quality = ref('fine')
 const selectedColors = ref([colors[0], colors[2]])
 const generating = ref(false)
@@ -41,9 +43,6 @@ const notice = ref('')
 const result = ref(null)
 const activeTask = ref(null)
 const statusText = ref('')
-const tiles = ref([])
-const selectedTileId = ref(null)
-const tilesLoading = ref(true)
 const productInput = ref(null)
 const surfaceEditor = ref(null)
 const productFile = ref(null)
@@ -58,36 +57,13 @@ const surfaceAdjusting = ref(false)
 const draggingCorner = ref(-1)
 let cancelled = false
 
-const selectedTile = computed(() => {
-  return tiles.value.find((item) => item.id === selectedTileId.value) || null
-})
+const availableSizes = computed(() => sizes.filter((item) => item.modes.includes(activeMode.value)))
 
-const visibleTiles = computed(() => {
-  return tiles.value.filter((item) => item.motif === motif.value)
-})
-
-const displayReference = computed(() => {
-  return selectedTile.value ? apiAsset(selectedTile.value.image) : ''
-})
-
-function selectTileForMotif() {
-  const pool = tiles.value.filter((item) => item.motif === motif.value)
-  selectedTileId.value = pool[0]?.id || null
-}
-
-async function loadTiles() {
-  tilesLoading.value = true
-  try {
-    const data = await apiFetch('/api/tiles?limit=100')
-    tiles.value = data.items || []
-    selectTileForMotif()
-  } catch (error) {
-    tiles.value = []
-    notify(`预置纹样库加载失败：${error.message}`, 'error')
-  } finally {
-    tilesLoading.value = false
+watch(activeMode, () => {
+  if (!availableSizes.value.some((item) => item.value === size.value)) {
+    size.value = availableSizes.value[0]?.value || '1:1'
   }
-}
+})
 
 function sleep(ms) {
   return new Promise((resolve) => window.setTimeout(resolve, ms))
@@ -113,9 +89,6 @@ const compositionLabels = {
 function compositionLabel(value) {
   return compositionLabels[value] || value || '中心对称'
 }
-
-watch(motif, selectTileForMotif)
-onMounted(loadTiles)
 
 function pickProduct() {
   productInput.value?.click()
@@ -287,9 +260,9 @@ async function generate() {
       productAsset = await uploadProductPhoto()
       statusText.value = '正在提交生成任务…'
     }
-    if (!selectedTile.value) {
-      notice.value = '预置纹样库暂时没有可用的纹样切片，请先在管理端添加。'
-      notify('请选择预置纹样', 'info')
+    if (activeMode.value === 'product' && !productFile.value) {
+      notice.value = '产品应用需要先上传一张产品照片，再框出要印纹样的平面。'
+      notify('请先上传产品照片', 'info')
       return
     }
     statusText.value = '正在提交生成任务…'
@@ -299,12 +272,11 @@ async function generate() {
         mode: activeMode.value,
         motif: motif.value,
         style: style.value,
-        size: activeMode.value === 'wallpaper' ? size.value : '1:1',
+        size: size.value,
         quality: quality.value,
         colors: selectedColors.value.map((item) => item.hex),
         product_asset: productAsset,
         product_corners: activeMode.value === 'product' ? productCorners.value : null,
-        tile_id: selectedTile.value.id,
       }),
     })
     activeTask.value = created
@@ -352,7 +324,7 @@ onBeforeUnmount(() => {
           <h1 class="page-title">纹样创作</h1>
         </div>
         <p class="page-subtitle">
-          先选一条纹样谱系，再决定构成与颜色。右侧的馆藏参考来自真实记录，生成由本地纹样算法管线完成。
+          选择纹样类型和输出格式，直接生成本地纹样；不再需要先挑一块馆藏切片。
         </p>
       </header>
 
@@ -434,26 +406,6 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="form-section">
-            <span class="field-label">预置纹样库 <small>手工裁切、已入库</small></span>
-            <p v-if="tilesLoading" class="library-note">正在加载纹样切片…</p>
-            <div v-else-if="visibleTiles.length" class="tile-library-grid">
-              <button
-                v-for="tile in visibleTiles"
-                :key="tile.id"
-                type="button"
-                class="tile-card"
-                :class="{ 'is-active': selectedTile?.id === tile.id }"
-                @click="selectedTileId = tile.id"
-              >
-                <img :src="apiAsset(tile.image)" :alt="tile.name" />
-                <span>{{ tile.name }}</span>
-              </button>
-            </div>
-            <p v-else class="library-note">这个主题还没有预置切片，请先在管理端添加。</p>
-            <p class="library-note">创作只从预置库中选一块纹样，再交给本地 SD-Turbo 生成变体。</p>
-          </div>
-
           <div class="form-section" v-if="activeMode !== 'basic'">
             <span class="field-label">{{ activeMode === 'product' ? '03' : '02' }} / 风格</span>
             <select v-model="style" class="field-select">
@@ -461,10 +413,10 @@ onBeforeUnmount(() => {
             </select>
           </div>
 
-          <div class="form-section" v-if="activeMode === 'wallpaper'">
-            <span class="field-label">03 / 画面尺寸</span>
+          <div class="form-section">
+            <span class="field-label">{{ activeMode === 'wallpaper' ? '03' : activeMode === 'product' ? '03' : '02' }} / 格式</span>
             <select v-model="size" class="field-select">
-              <option v-for="item in sizes" :key="item.value" :value="item.value">{{ item.label }}</option>
+              <option v-for="item in availableSizes" :key="item.value" :value="item.value">{{ item.label }}</option>
             </select>
           </div>
 
@@ -505,28 +457,10 @@ onBeforeUnmount(() => {
                 {{ generating ? statusText : quality === 'preview' ? '快速预览' : '精细成品' }}
               </span>
             </div>
+            <p class="library-note">选择纹样类型和格式后直接生成，不需要先挑馆藏切片。</p>
             <p v-if="notice" class="form-notice">{{ notice }}</p>
           </div>
         </section>
-
-        <aside class="reference-panel">
-          <div class="reference-heading">
-            <p class="eyebrow">REFERENCE / 预置纹样</p>
-            <span class="catalogue-no">{{ selectedTile ? `TILE #${selectedTile.id}` : 'NO TILE' }}</span>
-          </div>
-          <div class="reference-image">
-            <img :src="displayReference" :alt="selectedTile?.name || '预置纹样'" />
-            <span class="reference-image__note">预置库切片</span>
-          </div>
-          <div class="reference-meta">
-            <h2>{{ selectedTile?.name || '暂无可用纹样' }}</h2>
-            <p v-if="selectedTile">{{ selectedTile.motif }} · {{ selectedTile.dynasty }} · {{ selectedTile.carrier }}</p>
-            <p v-if="selectedTile?.sourcePatternId" class="tile-source">来源馆藏：{{ selectedTile.sourcePatternId }}</p>
-          </div>
-          <p class="auto-reference-note">
-            你选择的切片会作为 SD-Turbo 的 img2img 种子，生成同风格变体；创作不再临时裁图。
-          </p>
-        </aside>
       </div>
 
       <section v-if="result" class="result-section">
@@ -621,8 +555,9 @@ onBeforeUnmount(() => {
 
 .create-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(300px, 0.72fr);
-  gap: 52px;
+  grid-template-columns: minmax(0, 760px);
+  justify-content: center;
+  gap: 0;
   align-items: start;
   padding-top: 34px;
 }
@@ -681,6 +616,8 @@ onBeforeUnmount(() => {
 .product-surface {
   position: relative;
   overflow: hidden;
+  width: 100%;
+  height: 360px;
   margin-top: 14px;
   border: 1px solid var(--line);
   background: var(--paper-deep);
@@ -690,7 +627,8 @@ onBeforeUnmount(() => {
 .product-surface img {
   display: block;
   width: 100%;
-  height: auto;
+  height: 100%;
+  object-fit: cover;
   user-select: none;
 }
 

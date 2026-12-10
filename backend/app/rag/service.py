@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 
@@ -21,6 +22,55 @@ from .normalize import parse_query
 from .retrieve import Retriever, compress_context
 
 logger = logging.getLogger("wenmai.rag.service")
+
+_COUNT_PATTERN = re.compile(r"(多少|几[条个件张]?|数量|统计|共有|总共|总数|几条|多少个)")
+
+
+def _statistics_answer(db: Session, question: str, parsed) -> dict | None:
+    """数量/统计类问题直接查库回答，不能靠 top-k 文档猜总数。"""
+    if not _COUNT_PATTERN.search(question):
+        return None
+    conditions = []
+    for motif in parsed.entities.get("motif_type", []):
+        conditions.append(Pattern.motif_type == motif)
+    for dynasty in parsed.entities.get("dynasty", []):
+        conditions.append(Pattern.dynasty == dynasty)
+    for carrier in parsed.entities.get("carrier", []):
+        conditions.append(Pattern.carrier == carrier)
+    total = int(db.scalar(select(func.count()).select_from(Pattern).where(*conditions)) or 0)
+    with_image = int(
+        db.scalar(
+            select(func.count()).select_from(Pattern).where(*conditions, Pattern.has_image.is_(True))
+        )
+        or 0
+    )
+    motif_rows = db.execute(
+        select(Pattern.motif_type, func.count())
+        .where(*conditions)
+        .group_by(Pattern.motif_type)
+        .order_by(func.count().desc())
+        .limit(5)
+    ).all()
+    condition_text = ""
+    if parsed.entities:
+        labels = []
+        for key, values in parsed.entities.items():
+            name = {"motif_type": "纹样类别", "dynasty": "朝代", "carrier": "载体"}.get(key, key)
+            labels.append(f"{name}={'/'.join(values)}")
+        condition_text = "（" + "，".join(labels) + "）"
+    motif_text = "；".join(f"{motif} {count} 条" for motif, count in motif_rows if motif)
+    answer = f"资源库当前共有 {total} 条馆藏记录{condition_text}，其中有图 {with_image} 条。"
+    if motif_text:
+        answer += f"主要类别：{motif_text}。"
+    return {
+        "answer": answer,
+        "citations": [],
+        "statistics": {
+            "total": total,
+            "withImage": with_image,
+            "byMotif": [{"label": motif, "count": count} for motif, count in motif_rows],
+        },
+    }
 
 
 class RagService:
@@ -76,6 +126,21 @@ class RagService:
 
         parsed = parse_query(question)
         index = self.index(db)
+
+        stats = _statistics_answer(db, question, parsed)
+        if stats is not None:
+            return {
+                **stats,
+                "query": parsed.as_dict(),
+                "meta": {
+                    "documents": len(index.documents),
+                    "embedding": index.info().get("embedding"),
+                    "retrieval": {"mode": "statistics", "topK": 0},
+                    "generator": {"provider": "statistics", "model": "database"},
+                    "statistics": stats["statistics"],
+                    "elapsedMs": round((time.perf_counter() - started) * 1000, 1),
+                },
+            }
 
         empty_payload = {
             "answer": "馆藏中暂未收录相关档案。可以先在纹样库上传或录入档案，再向我提问。",
