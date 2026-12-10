@@ -44,6 +44,7 @@ from .diffusion import (
     release_pipeline,
 )
 from .kolors import available as kolors_available, generate_kolors
+from .qwen_edit import available as qwen_available, edit_product
 from .models import GenerationTask, Pattern, PatternTile
 
 CROP_DIR = PROJECT_ROOT / "data" / "pattern_crops"
@@ -1005,6 +1006,10 @@ def render_generation(
     product_image: Image.Image | None = None,
 ):
     if payload.mode == "product" and product_image is not None and payload.product_corners:
+        if getattr(payload, "product_edited", False) and reference_crop is not None:
+            # Qwen 已经直接生成融合后的产品图，不再二次透视贴图
+            image = reference_crop.convert("RGB").resize(product_image.size, Image.Resampling.LANCZOS)
+            return image, _self_check(image, payload, palette)
         image = _render_product_upload(
             product_image,
             reference_crop if reference_crop is not None else Image.new("RGB", (900, 900), palette["paper"]),
@@ -1173,6 +1178,20 @@ def run_generation(task_id: int) -> None:
                     params["designProvider"] = "kolors"
                     task.params_json.update(params)
                     task.prompt = design_info["concept"]
+            if (
+                design_info is not None
+                and payload.mode == "product"
+                and product_image is not None
+                and reference_crop is not None
+                and qwen_available()
+            ):
+                edited = edit_product(product_image, reference_crop)
+                if edited is not None:
+                    reference_crop = edited
+                    payload.product_edited = True
+                    params["productEdited"] = True
+                    task.params_json.update(params)
+                    task.params_json["generationSource"] = "kolors+qwen-edit"
             diffusion_info = {
                 "provider": "procedural",
                 "model": None,
@@ -1182,7 +1201,9 @@ def run_generation(task_id: int) -> None:
             }
             if design_info is not None:
                 task.params_json["generationProvider"] = "kolors"
-                task.params_json["generationSource"] = "kolors-image"
+                task.params_json["generationSource"] = (
+                    "kolors+qwen-edit" if getattr(payload, "product_edited", False) else "kolors-image"
+                )
                 diffusion_info = {
                     "provider": "kolors",
                     "model": "Kwai-Kolors/Kolors",
@@ -1301,6 +1322,7 @@ class _Payload:
         self.pattern_asset = values.get("patternAsset")
         self.tile_id = values.get("tileId")
         self.design_direct = bool(values.get("designDirect"))
+        self.product_edited = bool(values.get("productEdited"))
 
 
 def serialize_generation(task: GenerationTask) -> dict:

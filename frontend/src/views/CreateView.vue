@@ -295,7 +295,7 @@ async function generate() {
     activeTask.value = created
     statusText.value = '任务已排队'
     let task = created
-    for (let attempt = 0; attempt < 120; attempt += 1) {
+    for (let attempt = 0; attempt < 180; attempt += 1) {
       if (cancelled) return
       if (attempt > 0) await sleep(700)
       task = await apiFetch(`/api/generations/${created.id}`)
@@ -490,6 +490,7 @@ onBeforeUnmount(() => {
             <dl class="result-facts">
               <div><dt>模式</dt><dd>{{ modes.find((mode) => mode.id === result.mode)?.label }}</dd></div>
               <div><dt>生成模型</dt><dd>{{ result.selfCheck?.diffusion?.provider === 'kolors' ? 'Kwai-Kolors · 生成' : result.selfCheck?.diffusion?.provider === 'flux' ? 'FLUX.1 · 生成' : result.selfCheck?.diffusion?.provider === 'deepseek-multimodal' ? 'DeepSeek 多模态' : result.selfCheck?.diffusion?.provider === 'tiny-sd' ? 'Tiny-SD · 本地' : result.selfCheck?.diffusion?.provider === 'sd-turbo' ? 'SD-Turbo · 本地' : '程序化兜底' }}</dd></div>
+              <div v-if="result.params?.productEdited"><dt>融合方式</dt><dd>Qwen 图像编辑 · 保留产品光影</dd></div>
               <div v-if="result.params?.designConcept"><dt>设计说明</dt><dd>{{ result.params.designConcept }}</dd></div>
               <div><dt>扩散步数</dt><dd>{{ result.selfCheck?.diffusion?.steps || 0 }} 步</dd></div>
               <div><dt>img2img 强度</dt><dd>{{ result.selfCheck?.diffusion?.strength || 0 }}</dd></div>
