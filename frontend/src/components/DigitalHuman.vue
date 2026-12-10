@@ -44,7 +44,7 @@ function resetConversation() {
   nextTick(() => scrollToBottom())
 }
 
-const quickQuestions = ['有哪些云纹？', '清代的瓷器纹样有哪些？', '花卉纹多用在什么载体上？']
+const quickQuestions = ['云纹相关馆藏（列示例）', '清代瓷器纹样（列示例）', '花卉纹常见载体']
 const status = computed(() => backend.value || '馆藏知识库')
 const history = computed(() =>
   messages.value

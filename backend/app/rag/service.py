@@ -25,6 +25,49 @@ from .retrieve import Retriever, compress_context
 logger = logging.getLogger("wenmai.rag.service")
 
 _COUNT_PATTERN = re.compile(r"(多少|几[条个件张]?|数量|统计|共有|总共|总数|几条|多少个)")
+_LIST_PATTERN = re.compile(r"(有哪些|列出|哪些|举例|列一下|看看|推荐|列示例|示例)")
+
+
+def _scope_line(db: Session, parsed) -> str | None:
+    """给列举类问题注入全库范围，避免把 Top-K 的 6 条说成馆藏总数。"""
+    if not parsed.entities:
+        return None
+    conditions = []
+    motif_terms = parsed.entities.get("motif_type", [])
+    for motif in motif_terms:
+        conditions.append(
+            or_(
+                Pattern.motif_type == motif,
+                Pattern.name.contains(motif),
+                Pattern.original_title.contains(motif),
+                Pattern.description.contains(motif),
+                Pattern.secondary.contains(motif),
+                Pattern.notes.contains(motif),
+            )
+        )
+    for dynasty in parsed.entities.get("dynasty", []):
+        conditions.append(Pattern.dynasty == dynasty)
+    for carrier in parsed.entities.get("carrier", []):
+        conditions.append(Pattern.carrier == carrier)
+    total = int(db.scalar(select(func.count()).select_from(Pattern).where(*conditions)) or 0)
+    tagged = None
+    if motif_terms:
+        tagged_conditions = [Pattern.motif_type.in_(motif_terms)]
+        for dynasty in parsed.entities.get("dynasty", []):
+            tagged_conditions.append(Pattern.dynasty == dynasty)
+        for carrier in parsed.entities.get("carrier", []):
+            tagged_conditions.append(Pattern.carrier == carrier)
+        tagged = int(db.scalar(select(func.count()).select_from(Pattern).where(*tagged_conditions)) or 0)
+    label = "、".join(
+        value for values in parsed.entities.values() for value in values
+    )
+    if tagged is not None and tagged != total:
+        return (
+            f"全库与「{label}」相关的记录共 {total} 条，其中类别标签直接命中 {tagged} 条；"
+            f"本次只检索部分条目作为示例，引用编号不代表总数。"
+        )
+    return f"全库与「{label}」相关的记录共 {total} 条；本次只检索部分条目作为示例，引用编号不代表总数。"
+
 
 
 def _filter_citations(answer: str, citations: list[dict], limit: int = 4) -> list[dict]:
@@ -221,6 +264,9 @@ class RagService:
             return {**empty_payload, "query": parsed.as_dict()}
 
         context = compress_context(retrieval.documents, max_chars=RAG_MAX_CONTEXT_CHARS)
+        scope = _scope_line(db, parsed) if _LIST_PATTERN.search(question) else None
+        if scope:
+            context = f"【检索范围】{scope}\n\n{context}"
         if not _is_grounded(question, retrieval):
             return {
                 "answer": "这个问题不在当前资源库的检索范围内。你可以问纹样类别、朝代、载体、馆藏数量或具体器物。",
@@ -251,6 +297,7 @@ class RagService:
                 "retrieval": {**retrieval.debug, "recallK": RAG_RECALL_K, "topK": limit},
                 "generator": generator,
                 "generatorFallback": fallback,
+                "scope": scope,
                 "elapsedMs": round((time.perf_counter() - started) * 1000, 1),
             },
         }
