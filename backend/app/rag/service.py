@@ -1,0 +1,144 @@
+"""RAG 问答编排：查询理解 → 混合召回 → 精排 → 压缩 → 生成。
+
+索引常驻内存并按「档案数量 + 最后更新时间」自动失效重建，
+管理员在后台增删改档案后，下一次提问即可检索到新数据，无需重启服务。
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..config import RAG_MAX_CONTEXT_CHARS, RAG_RECALL_K, RAG_RRF_K, RAG_TOP_K
+from ..models import Pattern
+from .generate import LLMClient
+from .index import RagIndex
+from .normalize import parse_query
+from .retrieve import Retriever, compress_context
+
+logger = logging.getLogger("wenmai.rag.service")
+
+
+class RagService:
+    def __init__(self) -> None:
+        self._index: RagIndex | None = None
+        self._signature: tuple | None = None
+        self._lock = threading.Lock()
+        self.llm = LLMClient()
+
+    # ---------- 索引管理 ----------
+
+    @staticmethod
+    def _db_signature(db: Session) -> tuple:
+        total, latest = db.execute(
+            select(func.count(Pattern.id), func.max(Pattern.updated_at))
+        ).one()
+        return (int(total or 0), latest.isoformat() if latest else "")
+
+    def index(self, db: Session) -> RagIndex:
+        signature = self._db_signature(db)
+        if self._index is not None and self._signature == signature:
+            return self._index
+        with self._lock:
+            if self._index is not None and self._signature == signature:
+                return self._index
+            started = time.perf_counter()
+            self._index = RagIndex.build(db)
+            self._signature = signature
+            logger.info(
+                "RAG 索引重建：%s 条档案，用时 %.2fs",
+                len(self._index.documents),
+                time.perf_counter() - started,
+            )
+            return self._index
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._index = None
+            self._signature = None
+
+    # ---------- 问答 ----------
+
+    def answer(
+        self,
+        db: Session,
+        question: str,
+        history: list[dict] | None = None,
+        top_k: int | None = None,
+    ) -> dict:
+        started = time.perf_counter()
+        question = (question or "").strip()
+        limit = max(1, min(int(top_k or RAG_TOP_K), 10))
+
+        parsed = parse_query(question)
+        index = self.index(db)
+
+        empty_payload = {
+            "answer": "馆藏中暂未收录相关档案。可以先在纹样库上传或录入档案，再向我提问。",
+            "citations": [],
+            "query": parsed.as_dict(),
+            "meta": {
+                "documents": len(index.documents),
+                "retrieval": {"recallK": RAG_RECALL_K, "rerank": "none"},
+                "generator": {"provider": "none", "model": "none"},
+                "elapsedMs": round((time.perf_counter() - started) * 1000, 1),
+            },
+        }
+        if not index.documents or not question:
+            return empty_payload
+
+        retrieval = Retriever(index).retrieve(
+            parsed,
+            recall_k=RAG_RECALL_K,
+            top_k=limit,
+            rrf_k=RAG_RRF_K,
+        )
+        if not retrieval:
+            return {**empty_payload, "query": parsed.as_dict()}
+
+        context = compress_context(retrieval.documents, max_chars=RAG_MAX_CONTEXT_CHARS)
+        text, generator = self.llm.complete(question, context, history)
+        fallback = False
+        if generator.get("provider") == "template" and self.llm.available:
+            fallback = True
+
+        return {
+            "answer": text,
+            "citations": retrieval.citations,
+            "query": parsed.as_dict(),
+            "meta": {
+                "documents": len(index.documents),
+                "embedding": index.info().get("embedding"),
+                "retrieval": {**retrieval.debug, "recallK": RAG_RECALL_K, "topK": limit},
+                "generator": generator,
+                "generatorFallback": fallback,
+                "elapsedMs": round((time.perf_counter() - started) * 1000, 1),
+            },
+        }
+
+    def status(self, db: Session) -> dict:
+        index = self.index(db)
+        return {
+            "documents": len(index.documents),
+            **index.info(),
+            "topK": RAG_TOP_K,
+            "recallK": RAG_RECALL_K,
+            "llm": {
+                "configured": self.llm.available,
+                "model": self.llm.model if self.llm.available else "template",
+            },
+        }
+
+
+_service: RagService | None = None
+
+
+def get_rag_service() -> RagService:
+    global _service
+    if _service is None:
+        _service = RagService()
+    return _service

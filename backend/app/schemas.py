@@ -31,6 +31,19 @@ class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class ChatTurn(BaseModel):
+    role: str = Field(default="user", max_length=16)
+    content: str = Field(default="", max_length=2000)
+
+
+class ChatRequest(BaseModel):
+    """纹脉助手的提问请求。history 只保留最近几轮，用于指代消解。"""
+
+    question: str = Field(min_length=1, max_length=500)
+    history: list[ChatTurn] | None = None
+    top_k: int | None = Field(default=None, ge=1, le=10)
+
+
 class PatternWrite(BaseModel):
     name: str = Field(min_length=1, max_length=512)
     original_title: str | None = None

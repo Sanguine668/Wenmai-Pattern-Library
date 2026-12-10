@@ -16,6 +16,7 @@
 - **后台管理**：档案增删改查、用户管理、角色权限（仅管理员）
 - **认证**：JWT + bcrypt，修改密码后旧令牌自动失效
 - **图片**：本地图片通过后端 `/api/images/{id}` 提供，TIFF 会自动转 JPEG
+- **智能问答（RAG）**：右下角悬浮「纹脉助手」，别名归一 + BM25/BGE 双路召回 + RRF 融合，回答带 `[n]` 引用并可回链档案详情；详见 [docs/rag-design.md](docs/rag-design.md)
 
 ## 技术栈
 
@@ -101,6 +102,24 @@ Vite 开发服务器默认把 `/api` 代理到 `http://127.0.0.1:8000`，后端�
 cd backend
 python -m app.admin_tool set-password --generate
 ```
+
+## 智能问答（RAG）配置
+
+「纹脉助手」默认即可用：未配置大模型时以证据模板作答，未安装 `sentence-transformers` 时向量通道自动降级为 TF-IDF。
+想要完整效果（语义向量 + 大模型生成），按下面配置：
+
+```powershell
+# 可选：BGE 语义向量（torch 约 2GB + 模型约 100MB）
+pip install -r requirements-rag.txt
+
+# 大模型：任意 OpenAI 兼容接口
+$env:WENMAI_LLM_BASE_URL = "https://api.deepseek.com/v1"
+$env:WENMAI_LLM_API_KEY = "你的Key"
+$env:WENMAI_LLM_MODEL = "deepseek-chat"
+uvicorn app.main:app --reload --port 8000
+```
+
+其他参数（召回条数、RRF 常数、精排开关）见 [docs/rag-design.md](docs/rag-design.md) 第 5 节。
 
 ## 常用命令
 
