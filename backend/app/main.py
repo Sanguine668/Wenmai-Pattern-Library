@@ -24,6 +24,7 @@ from .ratelimit import (
     remaining_lock_seconds,
 )
 from .schemas import (
+    ChatRequest,
     LoginRequest,
     PatternPatch,
     PatternWrite,
@@ -39,6 +40,7 @@ from .security import (
     verify_password,
 )
 from .serializers import serialize_pattern, serialize_user
+from .rag.service import get_rag_service
 
 
 def ensure_browse_log_unique_index() -> None:
@@ -144,6 +146,39 @@ def health(db: Session = Depends(get_db)):
         "database": engine.url.get_backend_name(),
         "patterns": total,
     }
+
+
+# ---------- 第三章：RAG 智能问答 ----------
+
+
+@app.post("/api/chat")
+def chat(
+    payload: ChatRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """纹脉助手问答：混合检索馆藏档案，返回带引用编号的回答。"""
+    history = [turn.model_dump() for turn in (payload.history or [])]
+    return get_rag_service().answer(
+        db,
+        payload.question,
+        history=history,
+        top_k=payload.top_k,
+    )
+
+
+@app.get("/api/chat/status")
+def chat_status(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """返回索引规模、向量后端与生成模型配置，便于排查与演示。"""
+    return get_rag_service().status(db)
+
+
+@app.post("/api/chat/reindex")
+def chat_reindex(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    """管理员手动重建索引（档案批量导入后使用）。"""
+    service = get_rag_service()
+    service.invalidate()
+    return {"status": "ok", **service.status(db)}
 
 
 @app.post("/api/auth/register", status_code=201)
