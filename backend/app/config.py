@@ -114,3 +114,9 @@ LLM_BASE_URL = os.getenv("WENMAI_LLM_BASE_URL", "https://api.deepseek.com/v1").r
 LLM_API_KEY = os.getenv("WENMAI_LLM_API_KEY", "").strip()
 LLM_MODEL = os.getenv("WENMAI_LLM_MODEL", "deepseek-chat")
 LLM_TIMEOUT = float(os.getenv("WENMAI_LLM_TIMEOUT", "30"))
+
+# SiliconFlow / Kwai-Kolors 图像生成
+SILICONFLOW_BASE_URL = os.getenv("WENMAI_SILICONFLOW_BASE_URL", "https://api.siliconflow.cn/v1").rstrip("/")
+SILICONFLOW_API_KEY = os.getenv("WENMAI_SILICONFLOW_API_KEY", "").strip()
+KOLORS_MODEL = os.getenv("WENMAI_KOLORS_MODEL", "Kwai-Kolors/Kolors")
+KOLORS_TIMEOUT = float(os.getenv("WENMAI_KOLORS_TIMEOUT", "180"))

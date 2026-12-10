@@ -30,7 +30,6 @@ from sqlalchemy.orm import Session, selectinload
 from .config import (
     DEMO_USERNAME,
     GENERATION_DIR,
-    LLM_API_KEY,
     PATTERN_UPLOAD_DIR,
     PRODUCT_DIR,
     PROJECT_ROOT,
@@ -44,7 +43,7 @@ from .diffusion import (
     model_available,
     release_pipeline,
 )
-from .flux import generate_flux
+from .kolors import available as kolors_available, generate_kolors
 from .models import GenerationTask, Pattern, PatternTile
 
 CROP_DIR = PROJECT_ROOT / "data" / "pattern_crops"
@@ -1123,7 +1122,7 @@ def run_generation(task_id: int) -> None:
             if base_seed is None:
                 base_seed = random.SystemRandom().randint(1, 2**31 - 1)
             design_info = None
-            if reference_crop is None and not payload.reference_id and LLM_API_KEY:
+            if reference_crop is None and not payload.reference_id and kolors_available():
                 names = db.scalars(
                     select(Pattern.name)
                     .where(Pattern.motif_type == payload.motif, Pattern.has_image.is_(True))
@@ -1151,34 +1150,27 @@ def run_generation(task_id: int) -> None:
                 fallback_prompt = build_diffusion_prompt(
                     payload, palette, params.get("composition", "center")
                 )
-                flux_prompt = (direction or {}).get("prompt") or fallback_prompt
-                flux_prompt += ", seamless flat ornamental textile pattern, no border, no frame, no text, no watermark, high detail"
-                flux_size = {
-                    "1:1": (768, 768),
-                    "3:4": (768, 1024),
-                    "9:16": (640, 1024),
-                    "16:9": (1024, 640),
-                    "4:3": (960, 720),
-                }.get(payload.size, (768, 768))
-                flux_image = generate_flux(
-                    flux_prompt,
-                    width=flux_size[0],
-                    height=flux_size[1],
+                kolors_prompt = (direction or {}).get("prompt") or fallback_prompt
+                kolors_prompt += ", seamless flat ornamental textile pattern, no border, no frame, no text, no watermark, high detail"
+                kolors_image = generate_kolors(
+                    kolors_prompt,
+                    image_size=payload.size,
                     seed=base_seed,
+                    steps=28 if payload.quality == "fine" else 20,
                 )
-                if flux_image is not None:
-                    reference_crop = flux_image
+                if kolors_image is not None:
+                    reference_crop = kolors_image
                     design_info = {
                         "concept": (direction or {}).get("concept") or "按纹样类型与格式生成的原创纹样",
-                        "prompt": flux_prompt,
-                        "provider": "flux",
-                        "model": "FLUX.1",
+                        "prompt": kolors_prompt,
+                        "provider": "kolors",
+                        "model": "Kwai-Kolors/Kolors",
                     }
                     payload.design_direct = True
                     params["designDirect"] = True
                     params["designConcept"] = design_info["concept"]
-                    params["designPrompt"] = flux_prompt
-                    params["designProvider"] = "flux"
+                    params["designPrompt"] = kolors_prompt
+                    params["designProvider"] = "kolors"
                     task.params_json.update(params)
                     task.prompt = design_info["concept"]
             diffusion_info = {
@@ -1189,13 +1181,13 @@ def run_generation(task_id: int) -> None:
                 "strength": 0,
             }
             if design_info is not None:
-                task.params_json["generationProvider"] = "flux"
-                task.params_json["generationSource"] = "flux-image"
+                task.params_json["generationProvider"] = "kolors"
+                task.params_json["generationSource"] = "kolors-image"
                 diffusion_info = {
-                    "provider": "flux",
-                    "model": "FLUX.1",
+                    "provider": "kolors",
+                    "model": "Kwai-Kolors/Kolors",
                     "enabled": False,
-                    "mode": "flux-image",
+                    "mode": "kolors-image",
                     "steps": 0,
                     "strength": 0,
                     "concept": design_info["concept"],
