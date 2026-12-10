@@ -18,6 +18,7 @@ const panelPosition = ref(null)
 const dragging = ref(false)
 const dragOffset = ref({ x: 0, y: 0 })
 const backend = ref('')
+const conversationEpoch = ref(0)
 const messages = ref([
   {
     role: 'bot',
@@ -26,6 +27,22 @@ const messages = ref([
     caption: '',
   },
 ])
+
+function resetConversation() {
+  conversationEpoch.value += 1
+  messages.value = [
+    {
+      role: 'bot',
+      text: '我是纹脉助手，基于馆藏档案检索作答。可以问纹样类别、朝代、载体或馆藏出处。',
+      links: [],
+      caption: '',
+    },
+  ]
+  input.value = ''
+  thinking.value = false
+  backend.value = ''
+  nextTick(() => scrollToBottom())
+}
 
 const quickQuestions = ['有哪些云纹？', '清代的瓷器纹样有哪些？', '花卉纹多用在什么载体上？']
 const status = computed(() => backend.value || '馆藏知识库')
@@ -92,6 +109,7 @@ async function ask(question) {
   }
   if (!question.trim() || thinking.value) return
   const priorHistory = history.value
+  const epoch = conversationEpoch.value
   messages.value.push({ role: 'user', text: question.trim(), links: [], caption: '' })
   input.value = ''
   thinking.value = true
@@ -103,6 +121,7 @@ async function ask(question) {
       method: 'POST',
       body: JSON.stringify(payload),
     })
+    if (epoch !== conversationEpoch.value) return
     const citations = (data.citations || []).slice(0, 4).map(citationLink)
     backend.value = data.meta?.embedding ? `已连接 · ${data.meta.embedding}` : '已连接馆藏知识库'
     const generator = data.meta?.generator?.provider === 'llm' ? '' : '（证据模板作答）'
@@ -115,6 +134,7 @@ async function ask(question) {
         : `检索范围 ${data.meta?.documents ?? 0} 条档案`,
     })
   } catch (error) {
+    if (epoch !== conversationEpoch.value) return
     const local = localSearch(question)
     messages.value.push({
       role: 'bot',
@@ -126,6 +146,7 @@ async function ask(question) {
     })
   }
 
+  if (epoch !== conversationEpoch.value) return
   thinking.value = false
   scrollToBottom()
 }
@@ -226,9 +247,14 @@ onBeforeUnmount(() => {
             <span class="eyebrow">ASSISTANT / 纹脉助手</span>
             <strong>{{ status }}</strong>
           </div>
-          <button class="icon-button" aria-label="关闭助手" @pointerdown.stop @click="open = false">
-            <AppIcon name="close" :size="18" />
-          </button>
+          <div class="assistant-actions">
+            <button class="reset-button" type="button" aria-label="重置对话" title="清空当前对话" @pointerdown.stop @click="resetConversation">
+              重置
+            </button>
+            <button class="icon-button" aria-label="关闭助手" @pointerdown.stop @click="open = false">
+              <AppIcon name="close" :size="18" />
+            </button>
+          </div>
         </header>
 
         <div ref="body" class="assistant-body">
@@ -337,6 +363,29 @@ onBeforeUnmount(() => {
 .assistant-head div {
   display: grid;
   gap: 4px;
+}
+
+.assistant-head .assistant-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.reset-button {
+  min-width: 42px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid rgba(242, 241, 236, 0.28);
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(242, 241, 236, 0.9);
+  font-size: 14px;
+  letter-spacing: 0.04em;
+}
+
+.reset-button:hover {
+  border-color: rgba(242, 241, 236, 0.7);
+  background: rgba(242, 241, 236, 0.1);
 }
 
 .assistant-head strong {
