@@ -182,6 +182,32 @@ class User(Base):
     generations: Mapped[list[GenerationTask]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    recognitions: Mapped[list[RecognitionRecord]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class RecognitionRecord(Base):
+    """上传识别的留档：登录用户每识别一次写一条，供个人中心回看。"""
+
+    __tablename__ = "recognition_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    filename: Mapped[str] = mapped_column(String(256), nullable=False, default="未命名图片")
+    image_path: Mapped[str] = mapped_column(Text, nullable=False)
+    top_label: Mapped[str] = mapped_column(String(64), nullable=False, default="其他")
+    provider: Mapped[str] = mapped_column(String(48), nullable=False, default="unknown")
+    predictions_json: Mapped[list | None] = mapped_column(JSON)
+    matches_json: Mapped[list | None] = mapped_column(JSON)
+    confirmed_label: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), index=True
+    )
+
+    user: Mapped[User] = relationship(back_populates="recognitions")
 
 
 class Favorite(Base):

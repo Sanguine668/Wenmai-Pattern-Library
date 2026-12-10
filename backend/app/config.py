@@ -41,6 +41,7 @@ DEMO_USERNAME = os.getenv("DEMO_USERNAME", "demo")
 GENERATION_DIR = PROJECT_ROOT / "data" / "generations"
 PRODUCT_DIR = PROJECT_ROOT / "data" / "product_uploads"
 PATTERN_UPLOAD_DIR = PROJECT_ROOT / "data" / "pattern_uploads"
+RECOGNITION_DIR = PROJECT_ROOT / "data" / "recognition_uploads"
 TILE_DIR = PROJECT_ROOT / "data" / "pattern_tiles"
 GENERATION_PROVIDER = os.getenv("WENMAI_GENERATION_PROVIDER", "procedural")
 API_TITLE = "中华纹脉资源库 API"

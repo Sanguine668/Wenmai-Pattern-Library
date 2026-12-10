@@ -107,6 +107,12 @@ class UserPatch(BaseModel):
     is_active: bool | None = None
 
 
+class RecognitionConfirm(BaseModel):
+    """确认识别结果时可以顺手改一个标签，留空则表示采纳 Top1。"""
+
+    label: str | None = Field(default=None, max_length=64)
+
+
 class GenerationCreate(BaseModel):
     mode: Literal["basic", "wallpaper", "product"] = "basic"
     motif: str = Field(default="花卉纹", min_length=1, max_length=64)

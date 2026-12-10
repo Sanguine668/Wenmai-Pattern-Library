@@ -1,15 +1,23 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import { apiAsset, apiFetch } from '../lib/api'
-import { motifIndex } from '../data/patterns'
+import { useAuth } from '../lib/auth'
+import { motifIndex, patterns } from '../data/patterns'
 import { notify } from '../lib/toast'
 
 const modes = [
-  { id: 'basic', no: '01', label: '基础纹样', note: '纯色底 / 透明底', description: '把主题、构成和颜色定下来，生成可继续使用的纹样素材。' },
-  { id: 'wallpaper', no: '02', label: '壁纸创作', note: '手机 / 桌面 / 平板', description: '围绕一个纹样主题，生成有完整画面的壁纸。' },
-  { id: 'product', no: '03', label: '产品应用', note: '上传产品 / 四角贴合', description: '上传你的产品照片，框出可印面，把纹样按透视贴合到产品上。' },
+  { id: 'basic', no: '01', label: '基础纹样', note: '纯色底 / 透明底' },
+  { id: 'wallpaper', no: '02', label: '壁纸创作', note: '手机 / 桌面 / 平板' },
+  { id: 'product', no: '03', label: '产品应用', note: '上传产品 / 四角贴合' },
 ]
+
+const modeHints = {
+  basic: '程序化底稿定构成，再交给扩散模型出变体。',
+  wallpaper: '按所选比例生成完整画面，可直接做屏保。',
+  product: '上传产品照片，框出可印面后按透视贴合。',
+}
 
 const styles = ['新中式', '水墨', '青花', '鎏金', '剪纸', '现代几何']
 const sizes = [
@@ -20,8 +28,8 @@ const sizes = [
   { label: '平板 · 4:3', value: '4:3', modes: ['wallpaper'] },
 ]
 const qualities = [
-  { label: '快速预览 · SD-Turbo 4 步', value: 'preview' },
-  { label: '精细成品 · SD-Turbo 8 步', value: 'fine' },
+  { label: '快速预览 · 4 步', value: 'preview' },
+  { label: '精细成品 · 8 步', value: 'fine' },
 ]
 const colors = [
   { name: '朱砂', hex: '#9E4B3B' },
@@ -32,6 +40,8 @@ const colors = [
   { name: '赭石', hex: '#8C6239' },
 ]
 
+const { isAuthenticated } = useAuth()
+
 const activeMode = ref('basic')
 const motif = ref('花卉纹')
 const style = ref('新中式')
@@ -41,7 +51,6 @@ const selectedColors = ref([colors[0], colors[2]])
 const generating = ref(false)
 const notice = ref('')
 const result = ref(null)
-const activeTask = ref(null)
 const statusText = ref('')
 const productInput = ref(null)
 const surfaceEditor = ref(null)
@@ -57,13 +66,57 @@ const productCorners = ref([
 const surfaceAdjusting = ref(false)
 const draggingCorner = ref(-1)
 let cancelled = false
+let previewToken = 0
 
 const availableSizes = computed(() => sizes.filter((item) => item.modes.includes(activeMode.value)))
 
+const activeModeMeta = computed(() => modes.find((mode) => mode.id === activeMode.value))
+
+const modelNote =
+  '先由程序化算法画出底稿，再交给本地 SD-Turbo 或多模态模型出变体；模型不可用时回退程序化纹理。'
+
+const stepPlan = computed(() => {
+  const list = ['motif']
+  if (activeMode.value !== 'basic') list.push('style')
+  list.push('size', 'quality', 'colors')
+  return list
+})
+
+function stepOf(key) {
+  const index = stepPlan.value.indexOf(key)
+  return String(index < 0 ? 1 : index + 1).padStart(2, '0')
+}
+
+const sizeRatio = computed(() => {
+  const [w, h] = String(size.value).split(':').map(Number)
+  const ratio = w && h ? w / h : 1
+  return { value: ratio, maxWidth: `min(100%, ${Math.round(300 * ratio)}px)` }
+})
+
+const cornerPoints = computed(() =>
+  productCorners.value.map((point) => `${point[0] * 100},${point[1] * 100}`).join(' '),
+)
+
 const productFrameStyle = computed(() => ({
-  width: `min(100%, ${Math.round(360 * Math.max(0.35, Math.min(3, productAspect.value)))}px)`,
+  width: `min(100%, ${Math.round(300 * Math.max(0.35, Math.min(3, productAspect.value)))}px)`,
   aspectRatio: String(productAspect.value),
 }))
+
+// 只取同类馆藏做气质参考：小尺寸条带，不复刻具体纹样
+const references = computed(() =>
+  patterns.filter((item) => item.motifType === motif.value).slice(0, 4),
+)
+
+const stageState = computed(() => {
+  if (generating.value) return 'loading'
+  return result.value ? 'result' : 'idle'
+})
+
+const resultFrameStyle = computed(() => {
+  const [w, h] = String(result.value?.size || size.value).split(':').map(Number)
+  const ratio = w && h ? w / h : 1
+  return { aspectRatio: ratio, maxWidth: `min(100%, 330px, calc(40vh * ${ratio}))` }
+})
 
 watch(activeMode, () => {
   if (!availableSizes.value.some((item) => item.value === size.value)) {
@@ -94,6 +147,17 @@ const compositionLabels = {
 
 function compositionLabel(value) {
   return compositionLabels[value] || value || '中心对称'
+}
+
+function providerLabel(provider) {
+  const table = {
+    kolors: 'Kwai-Kolors · 生成',
+    flux: 'FLUX.1 · 生成',
+    'deepseek-multimodal': 'DeepSeek 多模态',
+    'tiny-sd': 'Tiny-SD · 本地',
+    'sd-turbo': 'SD-Turbo · 本地',
+  }
+  return table[provider] || '程序化兜底'
 }
 
 function pickProduct() {
@@ -256,11 +320,15 @@ async function uploadProductPhoto() {
 
 async function generate() {
   if (generating.value) return
+  if (!isAuthenticated.value) {
+    notice.value = '生成结果会存进你的创作记录，请先登录。'
+    notify('请先登录再生成', 'info')
+    return
+  }
   generating.value = true
   cancelled = false
   notice.value = ''
   result.value = null
-  activeTask.value = null
   statusText.value = '正在提交生成任务…'
   try {
     let productAsset = null
@@ -273,12 +341,6 @@ async function generate() {
       productAsset = await uploadProductPhoto()
       statusText.value = '正在提交生成任务…'
     }
-    if (activeMode.value === 'product' && !productFile.value) {
-      notice.value = '产品应用需要先上传一张产品照片，再框出要印纹样的平面。'
-      notify('请先上传产品照片', 'info')
-      return
-    }
-    statusText.value = '正在提交生成任务…'
     const created = await apiFetch('/api/generations', {
       method: 'POST',
       body: JSON.stringify({
@@ -292,14 +354,12 @@ async function generate() {
         product_corners: activeMode.value === 'product' ? productCorners.value : null,
       }),
     })
-    activeTask.value = created
     statusText.value = '任务已排队'
     let task = created
     for (let attempt = 0; attempt < 180; attempt += 1) {
       if (cancelled) return
       if (attempt > 0) await sleep(700)
       task = await apiFetch(`/api/generations/${created.id}`)
-      activeTask.value = task
       if (task.status === 'done') {
         result.value = { ...task, image: apiAsset(task.image) }
         statusText.value = '生成完成'
@@ -337,79 +397,43 @@ onBeforeUnmount(() => {
           <h1 class="page-title">纹样创作</h1>
         </div>
         <p class="page-subtitle">
-          选择纹样类型和输出格式，直接生成本地纹样；不再需要先挑一块馆藏切片。
+          选主题、格式和主色，直接生成本地纹样；三类结果都会写进你的创作记录。
         </p>
       </header>
 
-      <div class="mode-tabs">
-        <button
-          v-for="mode in modes"
-          :key="mode.id"
-          class="mode-tab"
-          :class="{ 'is-active': activeMode === mode.id }"
-          @click="activeMode = mode.id"
-        >
-          <span class="mode-tab__no">{{ mode.no }}</span>
-          <span class="mode-tab__label">{{ mode.label }}</span>
-          <small>{{ mode.note }}</small>
-        </button>
-      </div>
+      <div class="workbench">
+        <!-- 01 选项栏 -->
+        <aside class="col col--params">
+          <p class="col-head">
+            <span class="eyebrow">OPTIONS / 选项栏</span>
+            <span class="col-head__no">{{ activeModeMeta?.no }}</span>
+          </p>
 
-      <div class="create-layout" :class="{ 'has-result': result }">
-        <section class="create-form paper-panel">
-          <div class="form-heading">
-            <p class="eyebrow">PARAMETERS / 参数</p>
-            <h2>{{ modes.find((mode) => mode.id === activeMode)?.description }}</h2>
+          <div class="mode-switch" role="tablist" aria-label="创作模式">
+            <button
+              v-for="mode in modes"
+              :key="mode.id"
+              type="button"
+              role="tab"
+              class="mode-switch__item"
+              :class="{ 'is-active': activeMode === mode.id }"
+              :aria-selected="activeMode === mode.id"
+              @click="activeMode = mode.id"
+            >
+              <span class="mode-switch__no">{{ mode.no }}</span>
+              <span class="mode-switch__label">{{ mode.label }}</span>
+              <small>{{ mode.note }}</small>
+            </button>
           </div>
+          <p class="mode-hint">{{ modeHints[activeMode] }}</p>
 
-          <div v-if="activeMode === 'product'" class="form-section">
-            <span class="field-label">01 / 产品照片 <small>系统自动识别可印面</small></span>
-            <input
-              ref="productInput"
-              type="file"
-              accept="image/*"
-              class="product-file-input"
-              @change="onProductPicked"
-            />
-            <div class="product-upload-row">
-              <button type="button" class="btn btn--ghost" @click="pickProduct">
-                <AppIcon name="upload" :size="16" />
-                {{ productFile ? '重新上传' : '上传产品照片' }}
-              </button>
-              <span v-if="productFile" class="product-file-name">{{ productFile.name }}</span>
-            </div>
-            <div v-if="productPreview" ref="surfaceEditor" class="product-surface" :style="productFrameStyle">
-              <img :src="productPreview" alt="上传的产品照片" draggable="false" />
-              <svg class="surface-polygon" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                <polygon :points="cornerPoints" />
-              </svg>
-              <button
-                v-for="(point, index) in productCorners"
-                v-show="surfaceAdjusting"
-                :key="index"
-                type="button"
-                class="surface-handle"
-                :style="{ left: `${point[0] * 100}%`, top: `${point[1] * 100}%` }"
-                :aria-label="`产品范围角点 ${index + 1}`"
-                @pointerdown="startCornerDrag(index, $event)"
-              ></button>
-            </div>
-            <div v-if="productPreview" class="product-adjust-row">
-              <button type="button" class="text-link" @click="surfaceAdjusting = !surfaceAdjusting">
-                {{ surfaceAdjusting ? '收起微调' : '微调贴合范围' }}
-              </button>
-              <p class="product-hint">
-                {{ surfaceAdjusting ? '拖动四个圆点，微调产品上要印纹样的区域。' : '系统已自动识别产品可印面；需要时可点“微调贴合范围”。' }}
-              </p>
-            </div>
-          </div>
-
-          <div class="form-section">
-            <span class="field-label">{{ activeMode === 'product' ? '02' : '01' }} / 纹样主题</span>
+          <div class="param">
+            <span class="field-label">{{ stepOf('motif') }} / 纹样主题</span>
             <div class="chip-row">
               <button
                 v-for="item in motifIndex"
                 :key="item.label"
+                type="button"
                 class="chip"
                 :class="{ 'is-active': motif === item.label }"
                 @click="motif = item.label"
@@ -419,39 +443,45 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="form-section" v-if="activeMode !== 'basic'">
-            <span class="field-label">{{ activeMode === 'product' ? '03' : '02' }} / 风格</span>
-            <select v-model="style" class="field-select">
+          <div v-if="activeMode !== 'basic'" class="param param--inline">
+            <span class="field-label">{{ stepOf('style') }} / 风格</span>
+            <select v-model="style" class="field-select" aria-label="风格">
               <option v-for="item in styles" :key="item">{{ item }}</option>
             </select>
           </div>
 
-          <div class="form-section">
-            <span class="field-label">{{ activeMode === 'wallpaper' ? '03' : activeMode === 'product' ? '03' : '02' }} / 格式</span>
-            <select v-model="size" class="field-select">
-              <option v-for="item in availableSizes" :key="item.value" :value="item.value">{{ item.label }}</option>
+          <div class="param param--inline">
+            <span class="field-label">{{ stepOf('size') }} / 格式</span>
+            <select v-model="size" class="field-select" aria-label="输出格式">
+              <option v-for="item in availableSizes" :key="item.value" :value="item.value">
+                {{ item.label }}
+              </option>
             </select>
           </div>
 
-          <div class="form-section">
-            <span class="field-label">{{ activeMode === 'wallpaper' ? '04' : activeMode === 'product' ? '04' : '02' }} / 生成质量</span>
-            <select v-model="quality" class="field-select">
-              <option v-for="item in qualities" :key="item.value" :value="item.value">{{ item.label }}</option>
+          <div class="param param--inline">
+            <span class="field-label">{{ stepOf('quality') }} / 质量</span>
+            <select v-model="quality" class="field-select" aria-label="生成质量">
+              <option v-for="item in qualities" :key="item.value" :value="item.value">
+                {{ item.label }}
+              </option>
             </select>
           </div>
 
-          <div class="form-section">
+          <div class="param">
             <span class="field-label">
-              {{ activeMode === 'basic' ? '03' : activeMode === 'product' ? '05' : '05' }} / 主色
+              {{ stepOf('colors') }} / 主色
               <small>最多三种</small>
             </span>
             <div class="color-row">
               <button
                 v-for="color in colors"
                 :key="color.hex"
+                type="button"
                 class="color-option"
                 :class="{ 'is-active': selectedColors.some((item) => item.hex === color.hex) }"
                 :title="`${color.name} ${color.hex}`"
+                :aria-pressed="selectedColors.some((item) => item.hex === color.hex)"
                 @click="toggleColor(color)"
               >
                 <span :style="{ background: color.hex }"></span>
@@ -460,54 +490,168 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="form-section form-section--bottom">
-            <div class="submit-line">
-              <button class="btn btn--primary" :disabled="generating" @click="generate">
-                <AppIcon name="arrow" :size="16" />
-                {{ generating ? '生成中…' : '开始生成' }}
-              </button>
-              <span class="submit-note">
-                {{ generating ? statusText : quality === 'preview' ? '快速预览' : '精细成品' }}
-              </span>
-            </div>
-            <p class="library-note">选择纹样类型和格式后直接生成，不需要先挑馆藏切片。</p>
+          <div class="param-foot">
             <p v-if="notice" class="form-notice">{{ notice }}</p>
+            <p class="foot-note">{{ modelNote }}</p>
+            <button class="btn btn--primary submit" :disabled="generating" @click="generate">
+              <AppIcon name="arrow" :size="16" />
+              {{ generating ? '生成中…' : '开始生成' }}
+            </button>
+          </div>
+        </aside>
+
+        <!-- 02 上传图 -->
+        <section class="col col--source">
+          <p class="col-head">
+            <span class="eyebrow">INPUT / 上传图</span>
+            <span class="col-head__no">02</span>
+          </p>
+
+          <template v-if="activeMode === 'product'">
+            <input
+              ref="productInput"
+              type="file"
+              accept="image/*"
+              class="product-file-input"
+              @change="onProductPicked"
+            />
+            <div v-if="!productPreview" class="upload-empty">
+              <button type="button" class="upload-empty__hit" @click="pickProduct">
+                <span class="upload-empty__icon"><AppIcon name="upload" :size="22" /></span>
+                <strong>放入产品照片</strong>
+                <span>JPG / PNG，不超过 12MB</span>
+              </button>
+            </div>
+            <template v-else>
+              <div class="source-toolbar">
+                <span class="source-file" :title="productFile?.name">{{ productFile?.name }}</span>
+                <button type="button" class="text-link" @click="pickProduct">重新上传</button>
+              </div>
+              <div ref="surfaceEditor" class="product-surface" :style="productFrameStyle">
+                <img :src="productPreview" alt="上传的产品照片" draggable="false" />
+                <svg class="surface-polygon" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                  <polygon :points="cornerPoints" />
+                </svg>
+                <button
+                  v-for="(point, index) in productCorners"
+                  v-show="surfaceAdjusting"
+                  :key="index"
+                  type="button"
+                  class="surface-handle"
+                  :style="{ left: `${point[0] * 100}%`, top: `${point[1] * 100}%` }"
+                  :aria-label="`产品范围角点 ${index + 1}`"
+                  @pointerdown="startCornerDrag(index, $event)"
+                ></button>
+              </div>
+              <div class="source-note">
+                <button type="button" class="text-link" @click="surfaceAdjusting = !surfaceAdjusting">
+                  {{ surfaceAdjusting ? '收起微调' : '微调贴合范围' }}
+                </button>
+                <span>{{ surfaceAdjusting ? '拖动四个圆点，调整要印纹样的区域。' : '可印面已自动识别。' }}</span>
+              </div>
+            </template>
+          </template>
+
+          <div v-else class="source-ghost">
+            <div class="format-frame" :style="{ aspectRatio: sizeRatio.value, maxWidth: sizeRatio.maxWidth }">
+              <span class="format-frame__tag">{{ size }}</span>
+              <p>底稿由程序生成<br />无需上传图片</p>
+            </div>
+            <p class="source-note">本次：{{ motif }} · {{ size }}{{ activeMode === 'basic' ? '' : ` · ${style}` }}</p>
+          </div>
+
+          <div class="reference">
+            <p class="reference__head">
+              <span>参考 · 同类馆藏</span>
+              <span class="reference__count">{{ references.length }} 幅</span>
+            </p>
+            <div class="reference__strip">
+              <RouterLink
+                v-for="item in references"
+                :key="item.id"
+                :to="`/patterns/${item.id}`"
+                class="reference__item"
+                :title="`${item.name} · ${item.dynasty} · ${item.carrier}`"
+              >
+                <img :src="item.image" :alt="item.name" loading="lazy" />
+              </RouterLink>
+            </div>
+            <p class="reference__note">只参考气质与配色，不复刻具体纹样。</p>
           </div>
         </section>
 
-        <section v-if="result" class="result-section">
-        <div class="section-head">
-          <div>
-            <p class="eyebrow">OUTPUT / 生成结果</p>
-            <h2 class="section-title">这次生成</h2>
+        <!-- 03 创作效果图 -->
+        <section class="col col--result">
+          <p class="col-head">
+            <span class="eyebrow">OUTPUT / 创作效果图</span>
+            <span class="col-head__no">{{ result ? `TASK #${result.id}` : '03' }}</span>
+          </p>
+
+          <div class="stage">
+            <div v-if="stageState === 'idle'" class="format-frame format-frame--muted" :style="{ aspectRatio: sizeRatio.value, maxWidth: sizeRatio.maxWidth }">
+              <span class="seal">待生成</span>
+              <p>
+                {{ isAuthenticated ? '按下「开始生成」，结果会落在这里。' : '登录后即可生成并留下记录。' }}
+              </p>
+              <RouterLink v-if="!isAuthenticated" to="/login" class="text-link">去登录</RouterLink>
+            </div>
+
+            <div
+              v-else-if="stageState === 'loading'"
+              class="format-frame format-frame--loading"
+              :style="{ aspectRatio: sizeRatio.value, maxWidth: sizeRatio.maxWidth }"
+            >
+              <span class="scanner" aria-hidden="true"></span>
+              <p>{{ statusText || '正在生成…' }}</p>
+              <small>{{ activeModeMeta?.label }} · {{ motif }} · {{ size }}</small>
+            </div>
+
+            <figure v-else class="result-figure" :style="resultFrameStyle">
+              <img :src="result.image" alt="生成结果" />
+            </figure>
           </div>
-          <span class="catalogue-no">TASK #{{ result.id }}</span>
-        </div>
-        <div class="result-grid">
-          <img :src="result.image" alt="生成结果" />
-          <div class="result-meta">
+
+          <div v-if="result" class="result-body">
             <p class="result-prompt">{{ result.prompt }}</p>
             <dl class="result-facts">
-              <div><dt>模式</dt><dd>{{ modes.find((mode) => mode.id === result.mode)?.label }}</dd></div>
-              <div><dt>生成模型</dt><dd>{{ result.selfCheck?.diffusion?.provider === 'kolors' ? 'Kwai-Kolors · 生成' : result.selfCheck?.diffusion?.provider === 'flux' ? 'FLUX.1 · 生成' : result.selfCheck?.diffusion?.provider === 'deepseek-multimodal' ? 'DeepSeek 多模态' : result.selfCheck?.diffusion?.provider === 'tiny-sd' ? 'Tiny-SD · 本地' : result.selfCheck?.diffusion?.provider === 'sd-turbo' ? 'SD-Turbo · 本地' : '程序化兜底' }}</dd></div>
-              <div v-if="result.params?.productEdited"><dt>融合方式</dt><dd>Qwen 图像编辑 · 保留产品光影</dd></div>
-              <div v-if="result.params?.designConcept"><dt>设计说明</dt><dd>{{ result.params.designConcept }}</dd></div>
-              <div><dt>扩散步数</dt><dd>{{ result.selfCheck?.diffusion?.steps || 0 }} 步</dd></div>
-              <div><dt>img2img 强度</dt><dd>{{ result.selfCheck?.diffusion?.strength || 0 }}</dd></div>
-              <div><dt>构图</dt><dd>{{ compositionLabel(result.params?.composition) }}</dd></div>
-              <div><dt>结构条件</dt><dd>{{ result.params?.control }}</dd></div>
-              <div><dt>结构自检</dt><dd>{{ Math.round((result.selfCheck?.final?.score || 0) * 100) }} / 100</dd></div>
-              <div><dt>重试次数</dt><dd>{{ Math.max(0, (result.selfCheck?.attempts?.length || 1) - 1) }}</dd></div>
+              <div>
+                <dt>模式</dt>
+                <dd>{{ modes.find((mode) => mode.id === result.mode)?.label }}</dd>
+              </div>
+              <div>
+                <dt>模型</dt>
+                <dd>{{ providerLabel(result.selfCheck?.diffusion?.provider) }}</dd>
+              </div>
+              <div>
+                <dt>构图</dt>
+                <dd>{{ compositionLabel(result.params?.composition) }}</dd>
+              </div>
+              <div>
+                <dt>结构自检</dt>
+                <dd>{{ Math.round((result.selfCheck?.final?.score || 0) * 100) }} / 100</dd>
+              </div>
             </dl>
-            <p class="result-check" :class="{ 'is-warning': !result.selfCheck?.final?.passed }">
-              {{ result.selfCheck?.final?.passed ? '结构自检通过：对称性、覆盖率和主色匹配在阈值内。' : '结构自检未完全通过，可换一组主色或构图重试。' }}
+            <p v-if="result.params?.designConcept && result.params.designConcept !== result.prompt" class="result-concept">
+              {{ result.params.designConcept }}
             </p>
-            <a :href="result.image" download class="btn btn--primary">
+            <details class="result-more">
+              <summary>生成参数明细</summary>
+              <dl class="result-facts result-facts--dense">
+                <div><dt>扩散步数</dt><dd>{{ result.selfCheck?.diffusion?.steps || 0 }} 步</dd></div>
+                <div><dt>img2img</dt><dd>{{ result.selfCheck?.diffusion?.strength || 0 }}</dd></div>
+                <div><dt>结构条件</dt><dd>{{ result.params?.control || '—' }}</dd></div>
+                <div><dt>重试次数</dt><dd>{{ Math.max(0, (result.selfCheck?.attempts?.length || 1) - 1) }}</dd></div>
+                <div v-if="result.params?.productEdited"><dt>融合方式</dt><dd>Qwen 图像编辑</dd></div>
+              </dl>
+            </details>
+            <p class="result-check" :class="{ 'is-warning': !result.selfCheck?.final?.passed }">
+              {{ result.selfCheck?.final?.passed ? '结构自检通过：对称、覆盖率与主色在阈值内。' : '自检未完全通过，可换主色或构图重试。' }}
+            </p>
+            <a :href="result.image" download class="btn btn--primary result-download">
               <AppIcon name="arrow" :size="16" /> 下载 PNG
             </a>
           </div>
-        </div>
-      </section>
+        </section>
       </div>
     </div>
   </div>
@@ -518,139 +662,291 @@ onBeforeUnmount(() => {
   padding-top: 44px;
 }
 
-.mode-tabs {
+/* ---------- 三列工作台 ---------- */
+.workbench {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-top: 1px solid var(--line);
+  grid-template-columns: minmax(280px, 320px) minmax(0, 1fr) minmax(0, 1.08fr);
+  align-items: stretch;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: rgba(242, 241, 236, 0.72);
+  overflow: hidden;
+}
+
+.col {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  padding: 22px 22px 20px;
+}
+
+.col--params {
+  border-right: 1px solid var(--line);
+  background: rgba(214, 217, 212, 0.28);
+}
+
+.col--source {
+  border-right: 1px solid var(--line);
+}
+
+.col-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
   border-bottom: 1px solid var(--line);
 }
 
-.mode-tab {
+.col-head .eyebrow {
+  font-size: 12px;
+  letter-spacing: 0.14em;
+}
+
+.col-head__no {
+  color: var(--ink-mute);
+  font-family: var(--serif);
+  font-size: 13px;
+  letter-spacing: 0.08em;
+}
+
+/* ---------- 模式切换 ---------- */
+.mode-switch {
   display: grid;
-  grid-template-columns: 32px 1fr;
+  gap: 1px;
+  margin-top: 14px;
+  background: var(--line-soft);
+}
+
+.mode-switch__item {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
   grid-template-rows: auto auto;
-  gap: 2px 8px;
-  padding: 17px 18px;
+  gap: 1px 8px;
+  padding: 9px 10px 9px 8px;
   border: 0;
-  border-right: 1px solid var(--line-soft);
-  background: transparent;
+  border-left: 3px solid transparent;
+  background: var(--paper-soft);
   text-align: left;
-  transition: background 0.3s var(--ease), padding-left 0.3s var(--ease);
+  transition: background 0.25s var(--ease), border-color 0.25s var(--ease);
 }
 
-.mode-tab:last-child {
-  border-right: 0;
+.mode-switch__item:hover {
+  background: rgba(175, 195, 198, 0.3);
 }
 
-.mode-tab:hover,
-.mode-tab.is-active {
-  padding-left: 23px;
-  background: rgba(49, 87, 97, 0.12);
-  box-shadow: inset 0 4px 0 var(--terracotta);
+.mode-switch__item.is-active {
+  border-left-color: var(--accent-strong);
+  background: var(--accent-pale);
 }
 
-.mode-tab__no {
+.mode-switch__no {
   grid-row: span 2;
-  padding-top: 4px;
+  padding-top: 2px;
   color: var(--ink-mute);
-  font-size: 18px;
-  letter-spacing: 0.12em;
-}
-
-.mode-tab__label {
   font-family: var(--serif);
-  font-size: 21px;
-  font-weight: 500;
+  font-size: 12px;
+  letter-spacing: 0.08em;
 }
 
-.mode-tab small {
+.mode-switch__label {
+  font-family: var(--serif);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.mode-switch__item small {
   color: var(--ink-mute);
-  font-size: 18px;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
-.create-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 760px);
-  justify-content: center;
-  gap: 0;
-  align-items: start;
-  padding-top: 34px;
-}
-
-.create-layout.has-result {
-  grid-template-columns: minmax(0, 520px) minmax(0, 1fr);
-  justify-content: stretch;
-  gap: 36px;
-}
-
-.create-layout.has-result .result-section {
-  position: sticky;
-  top: 96px;
-  padding-top: 0;
-}
-
-.create-layout.has-result .result-grid {
-  grid-template-columns: 1fr;
-  gap: 18px;
-}
-
-.create-form {
-  padding: 28px 30px 24px;
-  border-top: 4px solid var(--moss-deep);
-}
-
-.form-heading {
-  padding-bottom: 17px;
-  border-bottom: 1px solid var(--line);
-}
-
-.form-heading h2 {
-  max-width: 480px;
-  margin-top: 8px;
-  font-family: var(--serif);
-  font-size: 22px;
-  font-weight: 500;
+.mode-hint {
+  margin-top: 10px;
+  color: var(--ink-mute);
+  font-size: 12.5px;
   line-height: 1.6;
 }
 
-.form-section {
-  padding: 21px 0;
-  border-bottom: 1px solid var(--line-soft);
+/* ---------- 参数组 ---------- */
+.param {
+  padding: 14px 0 0;
 }
 
-.form-section .field-label small {
-  margin-left: 9px;
+.param--inline {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+
+.param .field-label {
+  display: block;
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.param .field-label small {
   color: var(--ink-mute);
-  font-size: 18px;
+  font-size: 11.5px;
+}
+
+.param .chip-row {
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.param .chip {
+  padding: 3px 9px;
+  font-size: 13px;
+}
+
+.param .field-select {
+  padding: 4px 0;
+  font-size: 14px;
+}
+
+.color-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  margin-top: 8px;
+}
+
+.color-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 13px;
+  transition: color 0.25s var(--ease);
+}
+
+.color-option span {
+  width: 15px;
+  height: 15px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  outline: 1px solid var(--line);
+}
+
+.color-option:hover {
+  color: var(--ink);
+}
+
+.color-option.is-active span {
+  border-color: var(--paper-soft);
+  outline: 2px solid var(--accent-strong);
+}
+
+.param-foot {
+  display: grid;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.foot-note {
+  color: var(--ink-mute);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.submit {
+  width: 100%;
+  min-height: 46px;
+}
+
+/* ---------- 上传图 ---------- */
+.source-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.source-file {
+  overflow: hidden;
+  color: var(--ink-mute);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.source-toolbar .text-link {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+}
+
+.upload-empty {
+  display: grid;
+  flex: 1;
+  align-items: stretch;
+  padding: 14px 0;
+}
+
+.upload-empty__hit {
+  display: grid;
+  width: 100%;
+  min-height: 240px;
+  height: 100%;
+  gap: 6px;
+  place-items: center;
+  align-content: center;
+  padding: 40px 16px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-sm);
+  background: rgba(232, 231, 225, 0.5);
+  color: var(--ink-soft);
+  text-align: center;
+  transition: border-color 0.25s var(--ease), background 0.25s var(--ease);
+}
+
+.upload-empty__hit:hover {
+  border-color: var(--accent-strong);
+  background: rgba(215, 225, 226, 0.5);
+}
+
+.upload-empty__hit strong {
+  font-family: var(--serif);
+  font-size: 17px;
+  font-weight: 500;
+}
+
+.upload-empty__hit span {
+  color: var(--ink-mute);
+  font-size: 12.5px;
+}
+
+.upload-empty__icon {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 2px;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--accent-strong);
 }
 
 .product-file-input {
   display: none;
 }
 
-.product-upload-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 12px;
-}
-
-.product-file-name {
-  overflow: hidden;
-  max-width: 260px;
-  color: var(--ink-mute);
-  font-size: 18px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .product-surface {
   position: relative;
   overflow: hidden;
-  width: 100%;
-  height: auto;
-  margin: 14px auto 0;
+  margin: 12px auto 0;
   border: 1px solid var(--line);
   background: var(--paper-deep);
   line-height: 0;
@@ -673,7 +969,7 @@ onBeforeUnmount(() => {
 }
 
 .surface-polygon polygon {
-  fill: rgba(49, 87, 97, 0.14);
+  fill: rgba(49, 87, 97, 0.16);
   stroke: rgba(248, 245, 236, 0.95);
   stroke-width: 1;
   stroke-dasharray: 4 3;
@@ -682,13 +978,13 @@ onBeforeUnmount(() => {
 
 .surface-handle {
   position: absolute;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   padding: 0;
   transform: translate(-50%, -50%);
   border: 2px solid var(--paper-soft);
   border-radius: 50%;
-  background: var(--terracotta);
+  background: var(--accent-strong);
   box-shadow: 0 2px 8px rgba(23, 34, 38, 0.3);
   cursor: grab;
   touch-action: none;
@@ -698,404 +994,354 @@ onBeforeUnmount(() => {
   cursor: grabbing;
 }
 
-.product-adjust-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-  margin-top: 10px;
+/* ---------- 非上传模式的格式占位 ---------- */
+.source-ghost {
+  display: grid;
+  flex: 1;
+  align-content: center;
+  gap: 12px;
+  padding-top: 16px;
 }
 
-.product-adjust-row .text-link {
-  flex: 0 0 auto;
-  margin-top: 0;
-  padding: 0;
-  border: 0;
-  border-bottom: 1px solid currentColor;
-  background: transparent;
-  color: var(--moss-deep);
-  font-size: 18px;
+.format-frame {
+  position: relative;
+  display: grid;
+  width: 100%;
+  margin-inline: auto;
+  place-content: center;
+  gap: 8px;
+  padding: 18px;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  background: rgba(232, 231, 225, 0.55);
+  text-align: center;
 }
 
-.product-hint {
-  margin-top: 0;
+.format-frame p {
   color: var(--ink-mute);
-  font-size: 18px;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+.format-frame__tag {
+  position: absolute;
+  top: 9px;
+  left: 10px;
+  color: var(--ink-mute);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.format-frame .seal {
+  justify-self: center;
+  padding: 5px 9px;
+  border: 1px solid var(--accent-strong);
+  color: var(--accent-strong);
+  font-family: var(--serif);
+  font-size: 13px;
+  letter-spacing: 0.14em;
+}
+
+.format-frame--muted {
+  background: rgba(214, 217, 212, 0.34);
+}
+
+.format-frame--loading {
+  border-style: solid;
+  background: rgba(215, 225, 226, 0.42);
+}
+
+.format-frame--loading small {
+  color: var(--ink-mute);
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+}
+
+.scanner {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 38%;
+  background: linear-gradient(90deg, transparent, rgba(49, 87, 97, 0.14), transparent);
+  animation: sweep 1.6s var(--ease) infinite;
+}
+
+@keyframes sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(320%);
+  }
+}
+
+.source-note {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  color: var(--ink-mute);
+  font-size: 12.5px;
   line-height: 1.7;
 }
 
-.pattern-source-tabs {
-  display: flex;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.tile-library-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 12px;
-}
-
-.tile-card {
-  overflow: hidden;
+.source-note .text-link {
+  flex: 0 0 auto;
   padding: 0;
-  border: 2px solid transparent;
-  border-radius: 2px;
-  background: var(--paper-deep);
-  text-align: left;
+  border: 0;
+  background: transparent;
+  font-size: 12.5px;
 }
 
-.tile-card img {
-  display: block;
+/* ---------- 参考图片 ---------- */
+.reference {
+  margin-top: auto;
+  padding-top: 16px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.reference__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink-mute);
+  font-size: 11.5px;
+  letter-spacing: 0.1em;
+}
+
+.reference__count {
+  letter-spacing: 0.04em;
+}
+
+.reference__strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.reference__item {
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  background: var(--paper-deep);
+  transition: border-color 0.25s var(--ease), transform 0.25s var(--ease);
+}
+
+.reference__item:hover {
+  border-color: var(--accent-strong);
+  transform: translateY(-2px);
+}
+
+.reference__item img {
   width: 100%;
   aspect-ratio: 1;
   object-fit: cover;
 }
 
-.tile-card span {
-  display: block;
-  overflow: hidden;
-  padding: 6px 7px 7px;
-  color: var(--ink-soft);
-  font-size: 18px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tile-card.is-active {
-  border-color: var(--terracotta);
-}
-
-.library-note {
-  margin-top: 10px;
+.reference__note {
+  margin-top: 7px;
   color: var(--ink-mute);
-  font-size: 18px;
-  line-height: 1.65;
+  font-size: 11.5px;
+  line-height: 1.6;
 }
 
-.tile-source {
-  margin-top: 10px;
-  color: var(--ink-mute);
-  font-size: 18px;
-}
-
-.pattern-source-tabs button {
-  padding: 7px 13px;
-  border: 1px solid var(--line);
-  border-radius: 2px;
-  background: transparent;
-  color: var(--ink-soft);
-  font-size: 18px;
-}
-
-.pattern-source-tabs button.is-active {
-  border-color: var(--moss-deep);
-  background: rgba(49, 87, 97, 0.12);
-  color: var(--ink);
-}
-
-.pattern-crop-surface {
-  position: relative;
-  overflow: hidden;
-  margin-top: 14px;
-  border: 1px solid var(--line);
-  background: var(--paper-deep);
-  cursor: crosshair;
-  touch-action: none;
-  user-select: none;
-}
-
-.pattern-crop-surface img {
-  display: block;
-  width: 100%;
-  height: auto;
-  pointer-events: none;
-}
-
-.pattern-crop-box {
-  position: absolute;
-  border: 2px solid var(--paper-soft);
-  box-shadow: 0 0 0 9999px rgba(24, 35, 38, 0.48);
-  pointer-events: none;
-}
-
-.pattern-crop-preview {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 12px;
-  color: var(--ink-mute);
-  font-size: 18px;
-}
-
-.pattern-crop-preview img {
-  width: 76px;
-  height: 76px;
-  border: 1px solid var(--line);
-  background: var(--paper-deep);
-  object-fit: cover;
-}
-
-.auto-reference-note--inline {
-  margin-top: 12px;
-  padding-top: 0;
-  border-top: 0;
-}
-
-.form-section .chip-row {
-  margin-top: 12px;
-}
-
-.color-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px 15px;
-  margin-top: 12px;
-}
-
-.color-option {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border: 0;
-  background: transparent;
-  color: var(--ink-soft);
-  font-size: 18px;
-}
-
-.color-option span {
-  width: 21px;
-  height: 21px;
-  border: 2px solid transparent;
-  border-radius: 50%;
-  outline: 1px solid var(--line);
-}
-
-.color-option.is-active span {
-  border-color: var(--paper-soft);
-  outline: 2px solid var(--terracotta);
-}
-
-.form-section--bottom {
-  border-bottom: 0;
-}
-
-.submit-line {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.submit-note {
-  color: var(--ink-mute);
-  font-size: 18px;
-}
-
-.form-notice {
-  max-width: 600px;
-  margin-top: 15px;
-  padding-left: 12px;
-  border-left: 2px solid var(--ochre);
-  color: var(--ink-soft);
-  font-size: 18px;
-  line-height: 1.7;
-}
-
-.reference-panel {
-  position: sticky;
-  top: 104px;
-  padding-top: 16px;
-  border-top: 4px solid var(--terracotta);
-}
-
-.reference-heading {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  padding-bottom: 11px;
-  border-bottom: 1px solid var(--line);
-}
-
-.reference-image {
-  position: relative;
-  overflow: hidden;
-  margin-top: 14px;
-  border: 2px solid var(--moss-deep);
-  border-radius: var(--radius);
-  background: var(--paper-deep);
-}
-
-.reference-image__note {
-  position: absolute;
-  right: 10px;
-  bottom: 10px;
-  padding: 4px 9px;
-  border-radius: 2px;
-  background: rgba(25, 54, 63, 0.84);
-  color: var(--paper-soft);
-  font-size: 18px;
-  letter-spacing: 0.04em;
-}
-
-.reference-image img {
-  width: 100%;
-  aspect-ratio: 4 / 5;
-  object-fit: contain;
-  padding: 10px;
-  background: var(--paper-soft);
-}
-
-.reference-meta {
-  padding-top: 15px;
-}
-
-.auto-reference-note {
-  margin-top: 18px;
-  padding-top: 13px;
-  border-top: 1px solid var(--line);
-  color: var(--ink-mute);
-  font-size: 18px;
-  line-height: 1.7;
-}
-
-.reference-meta h2 {
-  font-family: var(--serif);
-  font-size: 24px;
-  font-weight: 500;
-  line-height: 1.45;
-}
-
-.reference-meta p {
-  margin: 4px 0 13px;
-  color: var(--ink-mute);
-  font-size: 18px;
-}
-
-.reference-meta .text-link {
-  margin-top: 17px;
-}
-
-.result-section {
-  padding-top: 68px;
-}
-
-.result-grid {
+/* ---------- 效果图 ---------- */
+.stage {
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.8fr);
-  gap: 32px;
-  align-items: start;
-  margin-top: 16px;
+  flex: 1;
+  align-content: center;
+  padding: 16px 0;
+  min-height: 240px;
 }
 
-.result-grid > img {
+.result-figure {
+  display: grid;
   width: 100%;
-  max-width: 760px;
+  margin: 0 auto;
+  place-items: center;
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: 6px;
   background-color: var(--paper-soft);
-  background-image: linear-gradient(45deg, rgba(49, 87, 97, 0.08) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(49, 87, 97, 0.08) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(49, 87, 97, 0.08) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(49, 87, 97, 0.08) 75%);
-  background-position: 0 0, 0 12px, 12px -12px, -12px 0;
-  background-size: 24px 24px;
+  background-image: linear-gradient(45deg, rgba(49, 87, 97, 0.06) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(49, 87, 97, 0.06) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(49, 87, 97, 0.06) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(49, 87, 97, 0.06) 75%);
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+  background-size: 20px 20px;
 }
 
-.result-meta {
+.result-figure img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.result-body {
   display: grid;
-  gap: 16px;
-  padding-top: 4px;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
 }
 
 .result-prompt {
+  display: -webkit-box;
+  overflow: hidden;
   color: var(--ink-soft);
-  font-size: 18px;
-  line-height: 1.8;
+  font-size: 12.5px;
+  line-height: 1.75;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .result-facts {
   display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0;
   margin: 0;
-  border-top: 1px solid var(--line);
 }
 
 .result-facts div {
-  display: grid;
-  grid-template-columns: 92px minmax(0, 1fr);
-  gap: 12px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line-soft);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px dotted var(--line-soft);
+}
+
+.result-facts div:nth-child(even) {
+  padding-left: 12px;
+  border-left: 1px dotted var(--line-soft);
+}
+
+.result-facts div:nth-child(odd) {
+  padding-right: 12px;
 }
 
 .result-facts dt {
   color: var(--ink-mute);
-  font-size: 18px;
+  font-size: 12px;
 }
 
 .result-facts dd {
   margin: 0;
   color: var(--ink);
-  font-size: 18px;
+  font-size: 12.5px;
+  text-align: right;
+}
+
+.result-facts--dense {
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 8px;
+}
+
+.result-concept {
+  padding-left: 10px;
+  border-left: 2px solid var(--accent-soft);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.8;
+}
+
+.result-more summary {
+  color: var(--accent-strong);
+  font-size: 12.5px;
+  cursor: pointer;
 }
 
 .result-check {
-  padding-left: 12px;
-  border-left: 2px solid var(--moss);
-  color: var(--ink-soft);
-  font-size: 18px;
+  color: var(--ink-mute);
+  font-size: 12px;
   line-height: 1.7;
 }
 
 .result-check.is-warning {
-  border-left-color: var(--ochre);
+  color: var(--accent-deep);
 }
 
-@media (max-width: 860px) {
-  .result-grid {
-    grid-template-columns: 1fr;
-    gap: 20px;
+.result-download {
+  justify-self: start;
+  min-height: 38px;
+  padding: 7px 16px;
+  font-size: 14px;
+}
+
+.form-notice {
+  margin-top: 10px;
+  padding-left: 10px;
+  border-left: 2px solid var(--accent-soft);
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 1180px) {
+  .workbench {
+    grid-template-columns: minmax(260px, 292px) minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .col {
+    padding: 18px 16px 16px;
   }
 }
 
-@media (max-width: 940px) {
-  .create-layout {
-    grid-template-columns: 1fr;
-    gap: 32px;
+@media (max-width: 1020px) {
+  .workbench {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
 
-  .create-layout.has-result {
-    grid-template-columns: 1fr;
-  }
-
-  .create-layout.has-result .result-section {
-    position: static;
-  }
-
-  .reference-panel {
-    position: static;
-    max-width: 460px;
-  }
-}
-
-@media (max-width: 650px) {
-  .mode-tabs {
-    grid-template-columns: 1fr;
-  }
-
-  .mode-tab {
+  .col--params {
+    grid-column: 1 / -1;
     border-right: 0;
-    border-bottom: 1px solid var(--line-soft);
+    border-bottom: 1px solid var(--line);
   }
 
-  .mode-tab:last-child {
-    border-bottom: 0;
+  .param-foot {
+    margin-top: 16px;
   }
 
-  .create-form {
-    padding: 22px 19px;
+  .col--source {
+    border-right: 1px solid var(--line);
+  }
+
+  .mode-switch {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .mode-switch__item {
+    grid-template-columns: minmax(0, 1fr);
+    border-left: 0;
+    border-top: 3px solid transparent;
+  }
+
+  .mode-switch__item.is-active {
+    border-top-color: var(--accent-strong);
+  }
+
+  .mode-switch__no {
+    grid-row: auto;
+  }
+
+  .param--inline,
+  .param .chip-row,
+  .color-row {
+    max-width: 620px;
+  }
+}
+
+@media (max-width: 760px) {
+  .workbench {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .col--params,
+  .col--source {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .mode-switch__item small {
+    font-size: 11px;
   }
 }
 </style>

@@ -85,9 +85,25 @@ async function recognize() {
   }
 }
 
-function confirmResult(item) {
-  item.confirmed = true
-  notify('已确认识别结果', 'success')
+// 确认后写回后端，个人中心的「上传记录」里能看到这条留档的最终标签
+async function confirmResult(item) {
+  if (item.confirmed) return
+  const recordId = item.result?.recordId
+  if (!recordId) {
+    item.confirmed = true
+    notify('已确认（登录后会写入个人主页）', 'success')
+    return
+  }
+  try {
+    await apiFetch(`/api/me/recognitions/${recordId}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ label: item.result.topLabel }),
+    })
+    item.confirmed = true
+    notify('已确认识别结果，可在个人主页回看', 'success')
+  } catch (error) {
+    notify(`确认失败：${error.message}`, 'error')
+  }
 }
 
 function goDetail(id) {
@@ -182,6 +198,9 @@ function reupload() {
                 </button>
                 <span v-if="item.confirmed" class="confirmed-mark">已确认</span>
               </div>
+              <p class="result-archive">
+                {{ item.result.recordId ? '已存入个人主页 · 上传记录' : '登录后识别结果会自动存入个人主页' }}
+              </p>
 
               <div v-if="item.result.matches?.length" class="match-section">
                 <div class="result-label">同类型馆藏纹样</div>
@@ -427,8 +446,20 @@ function reupload() {
   font-size: 18px;
 }
 
+.result-actions .text-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
 .confirmed-mark {
   color: var(--accent-strong);
+}
+
+.result-archive {
+  margin-top: 6px;
+  color: var(--ink-mute);
+  font-size: 13px;
 }
 
 .chip .confidence {

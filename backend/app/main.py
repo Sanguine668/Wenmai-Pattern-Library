@@ -4,6 +4,7 @@ import io
 import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from uuid import uuid4
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -22,6 +23,7 @@ from .config import (
     PATTERN_UPLOAD_DIR,
     PRODUCT_DIR,
     PROJECT_ROOT,
+    RECOGNITION_DIR,
     TILE_DIR,
 )
 from .database import Base, SessionLocal, engine, get_db
@@ -36,7 +38,17 @@ from .generation import (
     _reference_image_path,
 )
 from .importer import ensure_admin_user, ensure_demo_user, import_master_data
-from .models import BrowseLog, Favorite, GenerationTask, Pattern, PatternImage, PatternTile, Tag, User
+from .models import (
+    BrowseLog,
+    Favorite,
+    GenerationTask,
+    Pattern,
+    PatternImage,
+    PatternTile,
+    RecognitionRecord,
+    Tag,
+    User,
+)
 from .ratelimit import (
     clear_failures,
     login_key,
@@ -49,6 +61,7 @@ from .schemas import (
     LoginRequest,
     PatternPatch,
     PatternWrite,
+    RecognitionConfirm,
     RegisterRequest,
     UserCreate,
     UserPatch,
@@ -869,12 +882,38 @@ def serve_image(image_id: int, db: Session = Depends(get_db)):
     )
 
 
+def serialize_recognition(record: RecognitionRecord) -> dict:
+    return {
+        "id": record.id,
+        "filename": record.filename,
+        "image": f"/api/recognition-assets/{Path(record.image_path).name}",
+        "topLabel": record.top_label,
+        "provider": record.provider,
+        "predictions": record.predictions_json or [],
+        "matches": record.matches_json or [],
+        "confirmedLabel": record.confirmed_label,
+        "createdAt": record.created_at.isoformat() if record.created_at else None,
+    }
+
+
+def store_recognition_image(file_bytes: bytes) -> str:
+    """把上传原图压到 900px 内的 JPEG 留档，返回相对项目根目录的路径。"""
+    RECOGNITION_DIR.mkdir(parents=True, exist_ok=True)
+    filename = f"{uuid4().hex}.jpg"
+    with Image.open(io.BytesIO(file_bytes)) as source:
+        frame = ImageOps.exif_transpose(source).convert("RGB")
+        frame.thumbnail((900, 900), Image.Resampling.LANCZOS)
+        frame.save(RECOGNITION_DIR / filename, "JPEG", quality=86, optimize=True)
+    return f"data/recognition_uploads/{filename}"
+
+
 @app.post("/api/recognize")
 async def recognize_pattern(
     file: UploadFile = File(..., description="待识别的纹样图片"),
     db: Session = Depends(get_db),
+    user: User | None = Depends(get_optional_user),
 ):
-    """上传纹样图片，自动识别分类并返回同类型匹配纹样。"""
+    """上传纹样图片，自动识别分类并返回同类型匹配纹样；登录用户会留档到个人中心。"""
     allowed_types = {"image/jpeg", "image/jpg", "image/png", "image/webp", "image/bmp"}
     if file.content_type not in allowed_types:
         raise HTTPException(status_code=400, detail="仅支持 JPG/PNG/WebP/BMP 格式的图片文件")
@@ -933,12 +972,120 @@ async def recognize_pattern(
         .options(selectinload(Pattern.images), selectinload(Pattern.tags))
         .limit(8)
     ).all()
+    matches = [serialize_pattern(item) for item in match_rows]
+
+    record_id = None
+    if user is not None:
+        try:
+            image_path = store_recognition_image(file_bytes)
+        except Exception:  # noqa: BLE001
+            image_path = None
+        if image_path:
+            record = RecognitionRecord(
+                user_id=user.id,
+                filename=(file.filename or "未命名图片")[:256],
+                image_path=image_path,
+                top_label=top_label,
+                provider=provider,
+                predictions_json=[
+                    {"label": item["label"], "confidence": item["confidence"]}
+                    for item in predictions
+                ],
+                matches_json=[
+                    {
+                        "id": item["id"],
+                        "name": item["name"],
+                        "image": item["image"],
+                        "motifType": item["motifType"],
+                        "dynasty": item["dynasty"],
+                        "carrier": item["carrier"],
+                    }
+                    for item in matches[:4]
+                ],
+            )
+            db.add(record)
+            db.commit()
+            db.refresh(record)
+            record_id = record.id
+
     return {
         "predictions": predictions,
         "topLabel": top_label,
         "provider": provider,
-        "matches": [serialize_pattern(item) for item in match_rows],
+        "matches": matches,
+        "recordId": record_id,
     }
+
+
+@app.get("/api/me/recognitions")
+def list_my_recognitions(
+    limit: int = Query(default=24, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    rows = db.scalars(
+        select(RecognitionRecord)
+        .where(RecognitionRecord.user_id == user.id)
+        .order_by(RecognitionRecord.created_at.desc(), RecognitionRecord.id.desc())
+        .limit(limit)
+    ).all()
+    total = db.scalar(
+        select(func.count()).select_from(RecognitionRecord).where(
+            RecognitionRecord.user_id == user.id
+        )
+    )
+    return {"items": [serialize_recognition(item) for item in rows], "total": total or 0}
+
+
+@app.post("/api/me/recognitions/{record_id}/confirm")
+def confirm_my_recognition(
+    record_id: int,
+    payload: RecognitionConfirm | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    record = db.get(RecognitionRecord, record_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="识别记录不存在")
+    if record.user_id != user.id:
+        raise HTTPException(status_code=403, detail="无权操作该识别记录")
+    label = ((payload.label if payload else None) or record.top_label).strip()
+    if not label:
+        raise HTTPException(status_code=400, detail="标签不能为空")
+    record.confirmed_label = label[:64]
+    db.commit()
+    db.refresh(record)
+    return serialize_recognition(record)
+
+
+@app.delete("/api/me/recognitions/{record_id}", status_code=204)
+def delete_my_recognition(
+    record_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    record = db.get(RecognitionRecord, record_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="识别记录不存在")
+    if record.user_id != user.id:
+        raise HTTPException(status_code=403, detail="无权操作该识别记录")
+    path = (PROJECT_ROOT / record.image_path).resolve()
+    db.delete(record)
+    db.commit()
+    if path.is_relative_to(RECOGNITION_DIR) and path.is_file():
+        path.unlink(missing_ok=True)
+
+
+@app.get("/api/recognition-assets/{filename}")
+def recognition_asset(filename: str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.jpg", filename):
+        raise HTTPException(status_code=404, detail="识别图片不存在")
+    path = RECOGNITION_DIR / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="识别图片不存在")
+    return FileResponse(
+        path, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"}
+    )
 
 
 @app.get("/api/me/recommendations")
