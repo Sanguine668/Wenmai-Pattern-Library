@@ -1,0 +1,4 @@
+# 本地 SD-Turbo 生成层（可选安装；不装则自动回退程序化纹理）
+diffusers==0.43.0
+accelerate==1.16.0
+huggingface_hub==1.33.0

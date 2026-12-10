@@ -1,0 +1,3 @@
+# 纹样识别模块（ViT/ResNet 训练与推理）所需依赖
+torch>=2.0
+torchvision>=0.15

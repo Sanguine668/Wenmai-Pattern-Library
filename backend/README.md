@@ -65,6 +65,16 @@ python -m app.admin_tool set-password --password 你的新口令
 - `GET /api/patterns/{id}`：详情与相关纹样
 - `GET /api/images/{image_id}`：返回真实图片文件；`.tif/.tiff`（敦煌壁画）会自动转成 JPEG 并缓存到 `data/image_cache/`
 - `GET /api/stats`、`GET /api/meta`、`GET /api/facets`、`GET /api/tags`
+- `POST /api/generations`、`GET /api/generations`、`GET /api/generations/{id}`：纹样创作任务（需登录）
+- `POST /api/chat`、`GET /api/chat/status`、`POST /api/chat/reindex`：RAG 纹脉助手（登录；重建索引需管理员）
+- `POST /api/recognize`：上传纹样图片识别分类；有 ViT/ResNet 权重时用正式模型，无权重时回退 ResNet18 特征最近邻（需 torch/torchvision）
+- `GET /api/me/recommendations`：登录用户个性化推荐
+- `POST /api/tiles`：管理员上传预置纹样切片
+- `GET /api/tiles`、`GET /api/tile-assets/{id}`：读取预置纹样库
+- `POST /api/generations/product-upload`：上传产品照片，供四角透视贴合（需登录，≤12MB）
+- `POST /api/generations/pattern-upload`：上传用户裁切后的纹样图（需登录，≤12MB）
+- `GET /api/generation-assets/{filename}`：读取已生成的 PNG
+- `GET /api/patterns/{id}/pattern-crop`：从馆藏照片裁切纹样局部（生成和前端参考预览共用）
   - `/api/facets` 返回当前筛选条件下的类型 / 朝代 / 载体计数（自身维度不参与过滤），供筛选栏联动显示
 - 纹样与用户 CRUD、收藏、浏览记录（见上表权限）
 
@@ -82,6 +92,10 @@ python -m app.admin_tool set-password --password 你的新口令
 | `WENMAI_LOGIN_MAX_ATTEMPTS` | `5` | 登录失败锁定阈值 |
 | `WENMAI_LOGIN_WINDOW_SECONDS` | `900` | 登录失败统计窗口（秒） |
 | `DEMO_USERNAME` | `demo` | 游客兜底账号用户名 |
+| `WENMAI_GENERATION_PROVIDER` | `procedural` | 纹样生成 provider；当前为本地程序化管线 |
+| `WENMAI_SD_MODEL_DIR` | `D:\models\sd-turbo` | 本地 SD-Turbo 模型目录；存在则启用 img2img，否则回退程序化 |
+| `WENMAI_LLM_API_KEY` | 空 | RAG 问答使用的大模型 Key；留空时用证据模板作答 |
+| `WENMAI_RAG_EMBED_BACKEND` | `auto` | `auto` 尝试 BGE，失败回退 TF-IDF |
 
 ## 测试
 

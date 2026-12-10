@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
 import PatternCard from '../components/PatternCard.vue'
@@ -11,6 +11,8 @@ import {
 import { useLibraryStats } from '../lib/stats'
 import { useMeta } from '../lib/meta'
 import { OTHER_MOTIF } from '../data/motifs'
+import { apiAsset, apiFetch } from '../lib/api'
+import { useAuth } from '../lib/auth'
 
 const { stats } = useLibraryStats()
 const {
@@ -31,6 +33,7 @@ const router = useRouter()
 const query = ref('')
 const featureRail = ref(null)
 let featureTimer = null
+let heroTimer = null
 
 const DYNASTY_META = {
   新石器: { order: 1, years: '约前8000—前2000' },
@@ -54,7 +57,7 @@ const DYNASTY_META = {
 
 const heroIndex = ref(0)
 
-const recommended = computed(() => {
+const guestRecommendations = computed(() => {
   const picks = []
   const add = (item) => {
     if (item && item.image && !picks.some((pick) => pick.id === item.id)) picks.push(item)
@@ -71,6 +74,39 @@ const recommended = computed(() => {
   }
   return picks.slice(0, 3)
 })
+
+const { currentUser, isAuthenticated } = useAuth()
+const algorithmRecommendations = ref([])
+const recommendationStatus = ref('')
+let recommendationRequest = 0
+const recommended = computed(() => isAuthenticated.value && algorithmRecommendations.value.length
+  ? algorithmRecommendations.value : guestRecommendations.value)
+
+async function loadRecommendations() {
+  const request = ++recommendationRequest
+  recommendationStatus.value = ''
+  if (!isAuthenticated.value) return
+  if (!algorithmRecommendations.value.length) recommendationStatus.value = '正在计算推荐…'
+  try {
+    const result = await apiFetch('/api/me/recommendations?limit=3')
+    if (request !== recommendationRequest) return
+    algorithmRecommendations.value = result.items.map(item => ({ ...item, image: apiAsset(item.image) }))
+    heroIndex.value = heroIndex.value % (result.items.length || 1)
+    recommendationStatus.value = result.items.length ? '' : '暂无个性化结果，先看看这些纹样'
+  } catch {
+    if (request === recommendationRequest) recommendationStatus.value = '个性化推荐暂不可用，先看看这些纹样'
+  }
+}
+
+watch(() => currentUser.value?.id, () => {
+  algorithmRecommendations.value = []
+  heroIndex.value = 0
+  loadRecommendations()
+}, { immediate: true })
+
+function advanceHero() {
+  if (!document.hidden) cycleHero(1)
+}
 
 const hero = computed(
   () => recommended.value[heroIndex.value] || recommended.value[0] || patterns[0],
@@ -172,10 +208,17 @@ function startAutoPlay() {
 }
 
 onMounted(() => {
+  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    heroTimer = window.setInterval(advanceHero, 5000)
+  }
   startAutoPlay()
   loadMeta()
 })
-onBeforeUnmount(stopAutoPlay)
+onBeforeUnmount(() => {
+  recommendationRequest += 1
+  window.clearInterval(heroTimer)
+  stopAutoPlay()
+})
 </script>
 
 <template>
@@ -201,6 +244,7 @@ onBeforeUnmount(stopAutoPlay)
 
         <figure class="hero__plate">
           <p class="hero__plate-kicker">为你推荐</p>
+          <p v-if="recommendationStatus" class="hero__recommendation-status" role="status">{{ recommendationStatus }}</p>
           <div class="hero__stack">
             <div
               v-for="(item, index) in recommended"
@@ -215,7 +259,7 @@ onBeforeUnmount(stopAutoPlay)
               </div>
             </div>
           </div>
-          <figcaption>
+          <figcaption v-if="recommended.length">
             <span class="catalogue-no">{{ hero.catalog }}</span>
             <span class="hero__caption-name">{{ hero.name }}</span>
             <span class="hero__caption-tags">
@@ -231,7 +275,8 @@ onBeforeUnmount(stopAutoPlay)
               ></span>
             </div>
           </figcaption>
-          <div class="hero__stack-nav" aria-label="切换推荐图版">
+          <p v-if="recommended.length && hero.reason" class="hero__recommendation-reason">{{ hero.reason }}</p>
+          <div v-if="recommended.length" class="hero__stack-nav" aria-label="切换推荐图版">
             <button
               type="button"
               class="hero__nav-arrow hero__nav-arrow--prev"
@@ -567,6 +612,15 @@ onBeforeUnmount(stopAutoPlay)
 
 .hero__plate::before {
   display: none;
+}
+
+.hero__recommendation-status,
+.hero__recommendation-reason {
+  margin: 8px 0 12px;
+  color: rgba(242, 241, 236, 0.82);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.6;
 }
 
 .hero__plate-kicker {

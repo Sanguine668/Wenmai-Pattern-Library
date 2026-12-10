@@ -1,0 +1,145 @@
+"""本地少步扩散模型封装（SD-Turbo / img2img）。
+
+模型只负责“以选定纹样切片为起点，生成同风格变体”；
+构图、产品透视贴合、结构自检仍由 generation.py 完成。
+"""
+from __future__ import annotations
+
+import os
+import threading
+from pathlib import Path
+
+from PIL import Image
+
+MODEL_DIR = Path(os.getenv("WENMAI_SD_MODEL_DIR", r"D:\models\sd-turbo"))
+MODEL_NAME = "stabilityai/sd-turbo"
+_LOCK = threading.Lock()
+_PIPE = None
+_LOAD_ERROR: str | None = None
+
+MOTIF_EN = {
+    "龙纹": "Chinese dragon",
+    "凤纹": "Chinese phoenix",
+    "花卉纹": "peony and floral",
+    "缠枝/卷草纹": "interlocking scroll and vine",
+    "云纹": "ruyi cloud",
+    "几何纹": "geometric lattice",
+    "文字纹": "Chinese calligraphy seal",
+    "人物纹": "Chinese figure",
+    "其他": "traditional Chinese",
+}
+STYLE_EN = {
+    "新中式": "modern Chinese",
+    "水墨": "ink wash",
+    "青花": "blue and white porcelain",
+    "鎏金": "gilt gold",
+    "剪纸": "paper-cut",
+    "现代几何": "modern geometric",
+}
+COLOR_EN = {
+    "#9E4B3B": "terracotta red",
+    "#C9A85C": "antique gold",
+    "#2E4A4A": "deep teal",
+    "#E8EDEC": "moon white",
+    "#7E8C6B": "celadon green",
+    "#8C6239": "ochre brown",
+}
+
+
+def build_prompt(payload, palette, composition: str) -> str:
+    motif = MOTIF_EN.get(payload.motif, "traditional Chinese")
+    style = STYLE_EN.get(payload.style, "modern Chinese")
+    colors = payload.colors or []
+    color_text = ", ".join(COLOR_EN.get(value.upper(), value) for value in colors[:3])
+    if not color_text:
+        color_text = "terracotta red, antique gold, deep teal"
+    composition_text = {
+        "center": "symmetrical central medallion",
+        "stripe": "horizontal repeating border",
+        "grid": "seamless repeating grid",
+    }.get(composition, "symmetrical repeating")
+    return (
+        f"seamless traditional Chinese {motif} textile pattern, {style} style, "
+        f"{composition_text}, {color_text} palette, flat ornamental design, "
+        "clean edges, woven silk texture, high detail, no text, no people, no frame"
+    )
+
+
+
+def model_available() -> bool:
+    return (MODEL_DIR / "model_index.json").is_file()
+
+
+def model_path() -> str:
+    return str(MODEL_DIR)
+
+
+def _load_pipeline():
+    global _PIPE, _LOAD_ERROR
+    if _PIPE is not None:
+        return _PIPE
+    if _LOAD_ERROR is not None:
+        return None
+    if not model_available():
+        _LOAD_ERROR = f"模型目录不存在：{MODEL_DIR}"
+        return None
+    try:
+        import torch
+        from diffusers import AutoPipelineForImage2Image
+
+        torch.set_num_threads(max(1, min(8, os.cpu_count() or 4)))
+        _PIPE = AutoPipelineForImage2Image.from_pretrained(
+            str(MODEL_DIR),
+            torch_dtype=torch.float32,
+            safety_checker=None,
+            requires_safety_checker=False,
+            low_cpu_mem_usage=True,
+        )
+        _PIPE.set_progress_bar_config(disable=True)
+        _PIPE.enable_attention_slicing()
+        return _PIPE
+    except Exception as error:  # noqa: BLE001
+        _LOAD_ERROR = str(error)[:500]
+        return None
+
+
+def generate_variant(
+    tile: Image.Image,
+    prompt: str,
+    strength: float,
+    steps: int,
+    seed: int,
+) -> Image.Image | None:
+    """用 SD-Turbo 对纹样切片做 img2img，返回 512×512 变体。"""
+    with _LOCK:
+        pipe = _load_pipeline()
+        if pipe is None:
+            return None
+        try:
+            import torch
+
+            source = tile.convert("RGB").resize((512, 512), Image.Resampling.LANCZOS)
+            generator = torch.Generator(device="cpu").manual_seed(int(seed))
+            result = pipe(
+                prompt=prompt,
+                image=source,
+                strength=float(strength),
+                num_inference_steps=max(2, int(steps)),
+                guidance_scale=0.0,
+                width=512,
+                height=512,
+                generator=generator,
+            )
+            return result.images[0].convert("RGB")
+        except Exception:  # noqa: BLE001
+            return None
+
+
+def status() -> dict:
+    return {
+        "available": model_available(),
+        "model": MODEL_NAME,
+        "path": str(MODEL_DIR),
+        "loaded": _PIPE is not None,
+        "error": _LOAD_ERROR,
+    }

@@ -170,7 +170,9 @@ watch(rows, scheduleDraw, { flush: 'post' })
         :aria-label="item.pending ? `${item.label}，档案待补` : `查看 ${item.label} 的 ${item.count} 件纹样`"
         @click="emit('select', item.label)"
       >
-        <span class="timeline-dot" aria-hidden="true"></span>
+        <span class="timeline-dot" aria-hidden="true">
+          <img src="/timeline-clock.png" alt="" />
+        </span>
         <span class="timeline-heading">
           <strong>{{ item.label }}</strong>
           <span class="timeline-years">（{{ item.years ? item.years.replace('约', '') : '年代未定' }}）</span>
@@ -253,8 +255,11 @@ watch(rows, scheduleDraw, { flush: 'post' })
 }
 
 .timeline-item.is-pending .timeline-dot {
-  border: 3px solid var(--dot-color);
-  background: transparent;
+  opacity: 0.5;
+}
+
+.timeline-item.is-pending .timeline-dot img {
+  filter: grayscale(1);
 }
 
 .timeline-heading {
@@ -266,21 +271,28 @@ watch(rows, scheduleDraw, { flush: 'post' })
 
 .timeline-dot {
   position: absolute;
-  top: -25px;
-  left: 10px;
+  top: -34px;
+  left: 1px;
   box-sizing: border-box;
-  width: 16px;
-  height: 16px;
+  width: 34px;
+  height: 34px;
   border: 0;
   border-radius: 50%;
-  background: var(--dot-color);
+  pointer-events: none;
   transform: translate(var(--dot-shift-x, 0), var(--dot-shift-y, 0));
-  transition: transform 0.3s var(--ease), background 0.3s var(--ease);
+  transition: transform 0.3s var(--ease), opacity 0.3s var(--ease);
+}
+
+.timeline-dot img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 1px 2px rgba(46, 42, 36, 0.18));
 }
 
 .timeline-item:hover .timeline-dot {
-  background: var(--accent-strong);
-  transform: translate(var(--dot-shift-x, 0), var(--dot-shift-y, 0)) scale(1.35);
+  transform: translate(var(--dot-shift-x, 0), var(--dot-shift-y, 0)) scale(1.18);
 }
 
 .timeline-item strong {
@@ -332,8 +344,10 @@ watch(rows, scheduleDraw, { flush: 'post' })
   }
 
   .timeline-dot {
-    top: -22px;
-    left: 8px;
+    top: -31px;
+    left: 1px;
+    width: 30px;
+    height: 30px;
   }
 }
 </style>
