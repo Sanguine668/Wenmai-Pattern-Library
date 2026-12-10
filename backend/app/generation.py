@@ -22,14 +22,21 @@ from uuid import uuid4
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps, ImageStat
 import numpy as np
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from .config import DEMO_USERNAME, GENERATION_DIR, PATTERN_UPLOAD_DIR, PRODUCT_DIR, PROJECT_ROOT
+from .config import (
+    DEMO_USERNAME,
+    GENERATION_DIR,
+    LLM_API_KEY,
+    PATTERN_UPLOAD_DIR,
+    PRODUCT_DIR,
+    PROJECT_ROOT,
+)
 from .database import SessionLocal
-from .design import create_design, render_svg
+from .design import create_direction
 from .diffusion import (
     active_model,
     build_prompt as build_diffusion_prompt,
@@ -37,6 +44,7 @@ from .diffusion import (
     model_available,
     release_pipeline,
 )
+from .flux import generate_flux
 from .models import GenerationTask, Pattern, PatternTile
 
 CROP_DIR = PROJECT_ROOT / "data" / "pattern_crops"
@@ -983,7 +991,9 @@ def _render_design_direct(width, height, palette, crop, quality):
         canvas.alpha_composite(pattern)
         canvas = canvas.convert("RGB")
     else:
-        canvas = Image.blend(canvas.convert("RGB"), pattern.convert("RGB"), 0.94)
+        clean = ImageOps.autocontrast(pattern.convert("RGB"), cutoff=1)
+        clean = ImageEnhance.Brightness(clean).enhance(1.08)
+        canvas = Image.blend(canvas.convert("RGB"), clean, 0.94)
     return canvas
 
 
@@ -1113,7 +1123,7 @@ def run_generation(task_id: int) -> None:
             if base_seed is None:
                 base_seed = random.SystemRandom().randint(1, 2**31 - 1)
             design_info = None
-            if reference_crop is None and not payload.reference_id:
+            if reference_crop is None and not payload.reference_id and LLM_API_KEY:
                 names = db.scalars(
                     select(Pattern.name)
                     .where(Pattern.motif_type == payload.motif, Pattern.has_image.is_(True))
@@ -1129,7 +1139,7 @@ def run_generation(task_id: int) -> None:
                 reference_path = _reference_image_path(reference_pattern)
                 if reference_path is not None:
                     reference_image = extract_pattern_crop(reference_path, max_size=640).convert("RGB")
-                design = create_design(
+                direction = create_direction(
                     payload.motif,
                     payload.style,
                     payload.size,
@@ -1138,18 +1148,39 @@ def run_generation(task_id: int) -> None:
                     reference_image=reference_image,
                     reference_names=list(names),
                 )
-                if design:
-                    rendered = render_svg(design["svg"], 1024, 1024)
-                    if rendered is not None:
-                        reference_crop = rendered
-                        design_info = design
-                        payload.design_direct = True
-                        params["designDirect"] = True
-                        params["designConcept"] = design["concept"]
-                        params["designPrompt"] = design["prompt"]
-                        task.params_json.update(params)
-                        task.params_json["designProvider"] = design["provider"]
-                        task.prompt = design["concept"]
+                fallback_prompt = build_diffusion_prompt(
+                    payload, palette, params.get("composition", "center")
+                )
+                flux_prompt = (direction or {}).get("prompt") or fallback_prompt
+                flux_prompt += ", seamless flat ornamental textile pattern, no border, no frame, no text, no watermark, high detail"
+                flux_size = {
+                    "1:1": (768, 768),
+                    "3:4": (768, 1024),
+                    "9:16": (640, 1024),
+                    "16:9": (1024, 640),
+                    "4:3": (960, 720),
+                }.get(payload.size, (768, 768))
+                flux_image = generate_flux(
+                    flux_prompt,
+                    width=flux_size[0],
+                    height=flux_size[1],
+                    seed=base_seed,
+                )
+                if flux_image is not None:
+                    reference_crop = flux_image
+                    design_info = {
+                        "concept": (direction or {}).get("concept") or "按纹样类型与格式生成的原创纹样",
+                        "prompt": flux_prompt,
+                        "provider": "flux",
+                        "model": "FLUX.1",
+                    }
+                    payload.design_direct = True
+                    params["designDirect"] = True
+                    params["designConcept"] = design_info["concept"]
+                    params["designPrompt"] = flux_prompt
+                    params["designProvider"] = "flux"
+                    task.params_json.update(params)
+                    task.prompt = design_info["concept"]
             diffusion_info = {
                 "provider": "procedural",
                 "model": None,
@@ -1158,13 +1189,13 @@ def run_generation(task_id: int) -> None:
                 "strength": 0,
             }
             if design_info is not None:
-                task.params_json["generationProvider"] = design_info["provider"]
-                task.params_json["generationSource"] = "multimodal-svg"
+                task.params_json["generationProvider"] = "flux"
+                task.params_json["generationSource"] = "flux-image"
                 diffusion_info = {
-                    "provider": design_info["provider"],
-                    "model": design_info["model"],
+                    "provider": "flux",
+                    "model": "FLUX.1",
                     "enabled": False,
-                    "mode": "multimodal-design",
+                    "mode": "flux-image",
                     "steps": 0,
                     "strength": 0,
                     "concept": design_info["concept"],

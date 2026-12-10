@@ -70,6 +70,79 @@ def _safe_svg(svg: str) -> str | None:
     return svg
 
 
+_DIRECTION_SYSTEM = """你是「中华纹脉」的视觉总监，服务对象是图像生成模型 FLUX。
+你只输出严格 JSON，不要 markdown：
+{"concept":"不超过80字的中文设计说明","prompt":"英文图像生成提示词"}
+
+要求：
+- prompt 描述一张原创、可平铺的中国传统纹样图，不是器物照片；
+- 必须包含纹样类型、风格、主色、构图节奏、材质细节；
+- 禁止出现边框、圆章、相框、文字、水印、人物；
+- 如果提供了产品照片，prompt 要匹配产品材质和色彩，但图案仍是一张平面纹样；
+- 如果提供了同类馆藏参考图，只学习线条节奏，不复制具体器物。"""
+
+
+def create_direction(
+    motif: str,
+    style: str,
+    size: str,
+    colors: list[str],
+    product_image: Image.Image | None = None,
+    reference_image: Image.Image | None = None,
+    reference_names: list[str] | None = None,
+) -> dict | None:
+    """让视觉大模型理解图/产品，并写出给 FLUX 的英文图像指令。"""
+    if not LLM_API_KEY:
+        return None
+    color_text = "、".join(colors[:3]) or "朱砂红、浅金"
+    reference_text = ""
+    if reference_names:
+        reference_text = "；同类馆藏参考（只参考气质）：" + "、".join(reference_names[:5])
+    instruction = (
+        f"纹样类型：{motif}\n输出格式：{size}\n风格：{style}\n主色：{color_text}"
+        f"{reference_text}\n请写一段适合 FLUX 的英文提示词，并给出中文设计说明。"
+    )
+    content: list[dict] = [{"type": "text", "text": instruction}]
+    reference_url = _data_url(reference_image)
+    if reference_url:
+        content.append({"type": "text", "text": "这是同类馆藏参考图，只参考线条节奏，不要复制。"})
+        content.append({"type": "image_url", "image_url": {"url": reference_url}})
+    product_url = _data_url(product_image)
+    if product_url:
+        content.append({"type": "text", "text": "这是用户的产品照片，请分析材质、色彩和表面，让纹样适合它。"})
+        content.append({"type": "image_url", "image_url": {"url": product_url}})
+    payload = {
+        "model": LLM_MODEL,
+        "messages": [
+            {"role": "system", "content": _DIRECTION_SYSTEM},
+            {"role": "user", "content": content},
+        ],
+        "temperature": 0.8,
+        "max_tokens": 900,
+    }
+    try:
+        with httpx.Client(timeout=max(45, LLM_TIMEOUT)) as client:
+            response = client.post(
+                f"{LLM_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
+                json=payload,
+            )
+            response.raise_for_status()
+            text = response.json()["choices"][0]["message"]["content"]
+        data = _extract_json(text)
+        if not data or not data.get("prompt"):
+            return None
+        return {
+            "concept": str(data.get("concept", ""))[:160],
+            "prompt": str(data["prompt"])[:1800],
+            "provider": "deepseek-vision-director",
+            "model": LLM_MODEL,
+        }
+    except Exception as error:  # noqa: BLE001
+        logger.warning("视觉指令生成失败：%s", error)
+        return None
+
+
 def create_design(
     motif: str,
     style: str,
