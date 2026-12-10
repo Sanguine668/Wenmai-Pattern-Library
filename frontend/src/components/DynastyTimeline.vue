@@ -271,11 +271,11 @@ watch(rows, scheduleDraw, { flush: 'post' })
 
 .timeline-dot {
   position: absolute;
-  top: -34px;
-  left: 1px;
+  top: -40px;
+  left: -5px;
   box-sizing: border-box;
-  width: 34px;
-  height: 34px;
+  width: 46px;
+  height: 46px;
   border: 0;
   border-radius: 50%;
   pointer-events: none;
@@ -344,10 +344,10 @@ watch(rows, scheduleDraw, { flush: 'post' })
   }
 
   .timeline-dot {
-    top: -31px;
-    left: 1px;
-    width: 30px;
-    height: 30px;
+    top: -36px;
+    left: -3px;
+    width: 40px;
+    height: 40px;
   }
 }
 </style>

@@ -30,9 +30,11 @@ from sqlalchemy.orm import Session, selectinload
 from .config import DEMO_USERNAME, GENERATION_DIR, PATTERN_UPLOAD_DIR, PRODUCT_DIR, PROJECT_ROOT
 from .database import SessionLocal
 from .diffusion import (
+    active_model,
     build_prompt as build_diffusion_prompt,
     generate_variant,
     model_available,
+    release_pipeline,
 )
 from .models import GenerationTask, Pattern, PatternTile
 
@@ -420,7 +422,8 @@ def _render_reference_wallpaper(
     crop: Image.Image,
     quality: str,
 ):
-    scale = 2 if quality == "fine" else 1
+    # 壁纸分辨率高，超采样会把内存峰值翻倍；这里固定 1x，靠原图细节补足
+    scale = 1
     base = _background(width * scale, height * scale, palette, "wallpaper", 0)
     texture = _stylize_crop(crop, palette, max(width, height) * scale)
     texture = ImageOps.fit(texture, base.size, Image.Resampling.LANCZOS)
@@ -867,7 +870,8 @@ def _background(width, height, palette, mode, seed):
 
 
 def _render_wallpaper(width, height, palette, payload, kind, composition, seed, quality):
-    scale = 2 if quality == "fine" else 1
+    # 壁纸分辨率高，超采样会把内存峰值翻倍；这里固定 1x
+    scale = 1
     base = _background(width * scale, height * scale, palette, "wallpaper", seed)
     pattern = _render_pattern_field(width * scale, height * scale, palette, payload, kind, composition, seed, quality, transparent=True)
     base.alpha_composite(pattern)
@@ -1105,14 +1109,17 @@ def run_generation(task_id: int) -> None:
                 )
                 if variant is not None:
                     reference_crop = variant
+                    active_name, active_path = active_model()
+                    provider = "tiny-sd" if "tiny" in active_name.lower() else "sd-turbo"
                     diffusion_info = {
-                        "provider": "sd-turbo",
-                        "model": "stabilityai/sd-turbo",
+                        "provider": provider,
+                        "model": active_name,
                         "enabled": True,
                         "steps": diff_steps,
                         "strength": diff_strength,
                         "promptEn": english_prompt,
                         "size": [512, 512],
+                        "path": active_path,
                     }
                 else:
                     diffusion_info["error"] = "本地模型推理失败，已回退程序化纹理"
@@ -1157,6 +1164,9 @@ def run_generation(task_id: int) -> None:
             task.error = str(error)[:500]
             task.updated_at = datetime.now(timezone.utc)
             db.commit()
+        finally:
+            # 一轮任务结束后释放 SD-Turbo，给识别和图像渲染留出内存
+            release_pipeline()
 
 
 class _Payload:

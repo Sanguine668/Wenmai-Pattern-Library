@@ -9,10 +9,13 @@ import os
 import threading
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
 MODEL_DIR = Path(os.getenv("WENMAI_SD_MODEL_DIR", r"D:\models\sd-turbo"))
+TINY_MODEL_DIR = Path(r"D:\models\tiny-sd")
 MODEL_NAME = "stabilityai/sd-turbo"
+_ACTIVE_DIR: Path | None = None
+_ACTIVE_NAME = MODEL_NAME
 _LOCK = threading.Lock()
 _PIPE = None
 _LOAD_ERROR: str | None = None
@@ -67,20 +70,50 @@ def build_prompt(payload, palette, composition: str) -> str:
 
 
 def model_available() -> bool:
-    return (MODEL_DIR / "model_index.json").is_file()
+    return (MODEL_DIR / "model_index.json").is_file() or (TINY_MODEL_DIR / "model_index.json").is_file()
 
 
 def model_path() -> str:
-    return str(MODEL_DIR)
+    return str(_ACTIVE_DIR or MODEL_DIR)
+
+
+def active_model() -> tuple[str, str]:
+    return _ACTIVE_NAME, str(_ACTIVE_DIR or MODEL_DIR)
+
+
+def _free_bytes() -> int:
+    try:
+        import psutil
+
+        return psutil.virtual_memory().available
+    except Exception:
+        return 0
+
+
+def _select_model_dir() -> tuple[Path | None, str]:
+    explicit = os.getenv("WENMAI_GENERATION_MODEL", "auto").strip().lower()
+    if explicit in {"tiny", "tiny-sd"} and (TINY_MODEL_DIR / "model_index.json").is_file():
+        return TINY_MODEL_DIR, "segmind/tiny-sd"
+    if explicit in {"sd", "sd-turbo"} and (MODEL_DIR / "model_index.json").is_file():
+        return MODEL_DIR, MODEL_NAME
+    # SD-Turbo 全量 fp32 约 4.8GB；内存不足时优先用 1GB 级 Tiny-SD
+    if (MODEL_DIR / "model_index.json").is_file() and _free_bytes() > 8_000_000_000:
+        return MODEL_DIR, MODEL_NAME
+    if (TINY_MODEL_DIR / "model_index.json").is_file():
+        return TINY_MODEL_DIR, "segmind/tiny-sd"
+    if (MODEL_DIR / "model_index.json").is_file():
+        return MODEL_DIR, MODEL_NAME
+    return None, MODEL_NAME
 
 
 def _load_pipeline():
-    global _PIPE, _LOAD_ERROR
+    global _PIPE, _LOAD_ERROR, _ACTIVE_DIR, _ACTIVE_NAME
     if _PIPE is not None:
         return _PIPE
     if _LOAD_ERROR is not None:
         return None
-    if not model_available():
+    selected, selected_name = _select_model_dir()
+    if selected is None:
         _LOAD_ERROR = f"模型目录不存在：{MODEL_DIR}"
         return None
     try:
@@ -89,7 +122,7 @@ def _load_pipeline():
 
         torch.set_num_threads(max(1, min(8, os.cpu_count() or 4)))
         _PIPE = AutoPipelineForImage2Image.from_pretrained(
-            str(MODEL_DIR),
+            str(selected),
             torch_dtype=torch.float32,
             safety_checker=None,
             requires_safety_checker=False,
@@ -97,6 +130,8 @@ def _load_pipeline():
         )
         _PIPE.set_progress_bar_config(disable=True)
         _PIPE.enable_attention_slicing()
+        _ACTIVE_DIR = selected
+        _ACTIVE_NAME = selected_name
         return _PIPE
     except Exception as error:  # noqa: BLE001
         _LOAD_ERROR = str(error)[:500]
@@ -120,26 +155,43 @@ def generate_variant(
 
             source = tile.convert("RGB").resize((512, 512), Image.Resampling.LANCZOS)
             generator = torch.Generator(device="cpu").manual_seed(int(seed))
+            is_tiny = "tiny" in (_ACTIVE_NAME or "").lower()
             result = pipe(
                 prompt=prompt,
                 image=source,
                 strength=float(strength),
                 num_inference_steps=max(2, int(steps)),
-                guidance_scale=0.0,
+                guidance_scale=1.0 if is_tiny else 0.0,
                 width=512,
                 height=512,
                 generator=generator,
-            )
-            return result.images[0].convert("RGB")
+            ).images[0].convert("RGB")
+            if is_tiny:
+                # Tiny-SD 细节偏软，锐化并混入原切片纹理，保持纹样可读性
+                sharp = result.filter(ImageFilter.UnsharpMask(radius=1.2, percent=90, threshold=2))
+                result = Image.blend(sharp, source, 0.22)
+            return result
         except Exception:  # noqa: BLE001
             return None
+
+
+def release_pipeline() -> None:
+    """释放 SD-Turbo，避免和 ViT/高分辨率渲染同时占用内存。"""
+    global _PIPE
+    _PIPE = None
+    try:
+        import gc
+
+        gc.collect()
+    except Exception:
+        pass
 
 
 def status() -> dict:
     return {
         "available": model_available(),
-        "model": MODEL_NAME,
-        "path": str(MODEL_DIR),
+        "model": _ACTIVE_NAME if _ACTIVE_DIR is not None else MODEL_NAME,
+        "path": str(_ACTIVE_DIR or MODEL_DIR),
         "loaded": _PIPE is not None,
         "error": _LOAD_ERROR,
     }

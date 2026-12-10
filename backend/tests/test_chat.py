@@ -39,10 +39,10 @@ def test_chat_normalizes_alias_and_extracts_entities(client, user_token):
     assert "清" in body["query"]["normalized"]
 
 
-def test_chat_excludes_discarded_patterns(client, user_token):
+def test_chat_indexes_all_patterns(client, user_token):
     body = ask(client, user_token, "龙纹瓷器", top_k=5).json()
     ids = [item["pattern_id"] for item in body["citations"]]
-    assert "met-200" not in ids, "失效档案（discarded）不应进入检索结果"
+    assert "met-200" in ids, "资源库全部档案都应进入检索结果"
 
 
 def test_chat_rejects_blank_question(client, user_token):

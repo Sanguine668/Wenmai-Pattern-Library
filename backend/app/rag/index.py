@@ -87,10 +87,9 @@ def _document_text(pattern: Pattern, tag_names: list[str]) -> str:
 
 
 def load_documents(db: Session) -> list[RagDocument]:
-    """读取有效档案（排除失效状态与标签无效记录）并拼成文档。"""
+    """读取全部馆藏档案，让 RAG 能引用整个资源库而不仅是 confirmed 子集。"""
     rows = db.scalars(
         select(Pattern)
-        .where(Pattern.status != "discarded", Pattern.label_valid.is_(True))
         .options(selectinload(Pattern.images), selectinload(Pattern.tags))
         .order_by(Pattern.updated_at.desc())
     ).all()

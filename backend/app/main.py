@@ -10,7 +10,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from PIL import Image, ImageOps
-from sqlalchemy import case, func, or_, select, text
+from sqlalchemy import case, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -91,6 +91,13 @@ async def lifespan(_: FastAPI):
     with SessionLocal() as db:
         ensure_demo_user(db)
         ensure_admin_user(db)
+        # 上次进程被 OOM/重启打断时，running/queued 任务会永远卡住，启动时标为失败
+        db.execute(
+            update(GenerationTask)
+            .where(GenerationTask.status.in_(("queued", "running")))
+            .values(status="failed", error="后端重启，任务中断")
+        )
+        db.commit()
         count = db.scalar(select(func.count()).select_from(Pattern)) or 0
         if count == 0:
             import_master_data(db, reset=False, extract_colors=True)
@@ -886,10 +893,22 @@ async def recognize_pattern(
                 ) from exc
             if model_available():
                 predictions = pattern_predict(img, top_k=3)
-                provider = "vit"
+                try:
+                    from ml.inference import current_model_name
+
+                    provider = current_model_name()
+                except Exception:
+                    provider = "resnet18-all"
             else:
                 predictions = predict_fallback(db, img, top_k=3)
                 provider = "resnet18-fallback"
+            # 识别完成后立即释放模型，避免和生成模型同时占用内存
+            try:
+                from ml.inference import release_models
+
+                release_models()
+            except Exception:
+                pass
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001

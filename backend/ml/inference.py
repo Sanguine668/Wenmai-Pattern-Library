@@ -14,6 +14,7 @@ from torchvision import transforms, models
 CHECKPOINT_DIR = Path(__file__).resolve().parent / "checkpoints"
 VIT_V2_DIR = CHECKPOINT_DIR / "vit_ensemble_v2"
 VIT_V2_PARTIAL_DIR = CHECKPOINT_DIR / "vit_ensemble_v2_partial"
+RESNET_ALL_DIR = CHECKPOINT_DIR / "resnet_all"
 RESNET_ENSEMBLE_DIR = CHECKPOINT_DIR / "resnet_ensemble"
 VIT_ENSEMBLE_DIR = CHECKPOINT_DIR / "ensemble"
 VIT_MODEL_PATH = CHECKPOINT_DIR / "vit_b16_pattern.pth"
@@ -51,10 +52,16 @@ def _load_models():
             return
 
         # 优先级：1194张ViT五折 > 1194张ViT部分折(已验证) > 旧ViT五折 > ResNet18 > ViT单模型
-        if VIT_V2_DIR.exists() and len(list(VIT_V2_DIR.glob("fold_*.pth"))) == 5 \
+        # 优先使用全资源库训练的 ResNet18；再回退到 54 图 ViT 五折
+        if RESNET_ALL_DIR.exists() and (RESNET_ALL_DIR / "fold_0.pth").exists() \
+                and (RESNET_ALL_DIR / "label_map.json").exists():
+            arch = "resnet18"
+            model_paths = [RESNET_ALL_DIR / "fold_0.pth"]
+            label_path = RESNET_ALL_DIR / "label_map.json"
+        elif VIT_V2_DIR.exists() and len(list(VIT_V2_DIR.glob("fold_*.pth"))) == 5 \
                 and (VIT_V2_DIR / "label_map.json").exists():
             arch = "vit_b16"
-            model_paths = sorted(VIT_V2_DIR.glob("fold_*.pth"))
+            model_paths = sorted(VIT_V2_DIR.glob("fold_*.pth"))[:1]
             label_path = VIT_V2_DIR / "label_map.json"
         elif VIT_V2_PARTIAL_DIR.exists() and len(list(VIT_V2_PARTIAL_DIR.glob("fold_*.pth"))) >= 1 \
                 and (VIT_V2_PARTIAL_DIR / "label_map.json").exists():
@@ -138,12 +145,30 @@ def predict(image: Image.Image, top_k: int = 3, use_tta: bool = True) -> list[di
 
 
 def model_available() -> bool:
+    resnet_all_ok = RESNET_ALL_DIR.exists() and (RESNET_ALL_DIR / "fold_0.pth").exists() \
+        and (RESNET_ALL_DIR / "label_map.json").exists()
     vit_v2_ok = VIT_V2_DIR.exists() and len(list(VIT_V2_DIR.glob("fold_*.pth"))) == 5 \
         and (VIT_V2_DIR / "label_map.json").exists()
     vit_ensemble_ok = VIT_ENSEMBLE_DIR.exists() and len(list(VIT_ENSEMBLE_DIR.glob("fold_*.pth"))) == 5
     resnet_ok = RESNET_ENSEMBLE_DIR.exists() and len(list(RESNET_ENSEMBLE_DIR.glob("fold_*.pth"))) >= 1
     vit_single_ok = VIT_MODEL_PATH.exists() and VIT_LABEL_PATH.exists()
-    return vit_v2_ok or vit_ensemble_ok or resnet_ok or vit_single_ok
+    return resnet_all_ok or vit_v2_ok or vit_ensemble_ok or resnet_ok or vit_single_ok
+
+
+def release_models() -> None:
+    """释放识别模型，避免与 SD-Turbo / 壁纸渲染同时占用内存。"""
+    global _models, _idx2label, _base_transform, _tta_transforms, _model_name
+    _models = None
+    _idx2label = None
+    _base_transform = None
+    _tta_transforms = None
+    _model_name = None
+    try:
+        import gc
+
+        gc.collect()
+    except Exception:
+        pass
 
 
 def current_model_name() -> str:
