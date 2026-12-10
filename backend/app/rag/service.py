@@ -11,11 +11,12 @@ import re
 import threading
 import time
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..config import RAG_MAX_CONTEXT_CHARS, RAG_RECALL_K, RAG_RRF_K, RAG_TOP_K
 from ..models import Pattern
+from .bm25 import tokenize
 from .generate import LLMClient
 from .index import RagIndex
 from .normalize import parse_query
@@ -26,13 +27,48 @@ logger = logging.getLogger("wenmai.rag.service")
 _COUNT_PATTERN = re.compile(r"(多少|几[条个件张]?|数量|统计|共有|总共|总数|几条|多少个)")
 
 
+def _filter_citations(answer: str, citations: list[dict], limit: int = 4) -> list[dict]:
+    """只返回答案正文真正引用到的档案，避免每次机械展示 6 条。"""
+    refs: set[int] = set()
+    for start, end in re.findall(r"\[(\d+)\](?:\s*[-–—]\s*\[?(\d+)\]?)?", answer or ""):
+        first = int(start)
+        last = int(end) if end else first
+        for number in range(min(first, last), max(first, last) + 1):
+            refs.add(number)
+    picked = [item for item in citations if int(item.get("index", 0)) in refs]
+    return picked[:limit]
+
+
+def _is_grounded(question: str, retrieval) -> bool:
+    """问题与检索文档没有词面交集时，判为资源库外问题，不返回引用。"""
+    query_terms = set(tokenize(question, for_query=True))
+    if not query_terms:
+        return True
+    for document in retrieval.documents[:3]:
+        doc_terms = set(tokenize(document.text))
+        overlap = len(query_terms & doc_terms) / max(1, len(query_terms))
+        if overlap >= 0.15:
+            return True
+    return False
+
+
 def _statistics_answer(db: Session, question: str, parsed) -> dict | None:
     """数量/统计类问题直接查库回答，不能靠 top-k 文档猜总数。"""
     if not _COUNT_PATTERN.search(question):
         return None
     conditions = []
-    for motif in parsed.entities.get("motif_type", []):
-        conditions.append(Pattern.motif_type == motif)
+    motif_terms = parsed.entities.get("motif_type", [])
+    for motif in motif_terms:
+        conditions.append(
+            or_(
+                Pattern.motif_type == motif,
+                Pattern.name.contains(motif),
+                Pattern.original_title.contains(motif),
+                Pattern.description.contains(motif),
+                Pattern.secondary.contains(motif),
+                Pattern.notes.contains(motif),
+            )
+        )
     for dynasty in parsed.entities.get("dynasty", []):
         conditions.append(Pattern.dynasty == dynasty)
     for carrier in parsed.entities.get("carrier", []):
@@ -51,6 +87,16 @@ def _statistics_answer(db: Session, question: str, parsed) -> dict | None:
         .order_by(func.count().desc())
         .limit(5)
     ).all()
+    tagged_total = None
+    if motif_terms:
+        tagged_conditions = [Pattern.motif_type.in_(motif_terms)]
+        for dynasty in parsed.entities.get("dynasty", []):
+            tagged_conditions.append(Pattern.dynasty == dynasty)
+        for carrier in parsed.entities.get("carrier", []):
+            tagged_conditions.append(Pattern.carrier == carrier)
+        tagged_total = int(
+            db.scalar(select(func.count()).select_from(Pattern).where(*tagged_conditions)) or 0
+        )
     condition_text = ""
     if parsed.entities:
         labels = []
@@ -59,7 +105,15 @@ def _statistics_answer(db: Session, question: str, parsed) -> dict | None:
             labels.append(f"{name}={'/'.join(values)}")
         condition_text = "（" + "，".join(labels) + "）"
     motif_text = "；".join(f"{motif} {count} 条" for motif, count in motif_rows if motif)
-    answer = f"资源库当前共有 {total} 条馆藏记录{condition_text}，其中有图 {with_image} 条。"
+    if motif_terms:
+        answer = (
+            f"资源库中与「{'/'.join(motif_terms)}」相关的记录共 {total} 条{condition_text}，"
+            f"其中有图 {with_image} 条。"
+        )
+        if tagged_total is not None and tagged_total != total:
+            answer += f"按类别标签直接命中 {tagged_total} 条，其余是名称/描述中提及。"
+    else:
+        answer = f"资源库当前共有 {total} 条馆藏记录{condition_text}，其中有图 {with_image} 条。"
     if motif_text:
         answer += f"主要类别：{motif_text}。"
     return {
@@ -68,6 +122,7 @@ def _statistics_answer(db: Session, question: str, parsed) -> dict | None:
         "statistics": {
             "total": total,
             "withImage": with_image,
+            "taggedTotal": tagged_total,
             "byMotif": [{"label": motif, "count": count} for motif, count in motif_rows],
         },
     }
@@ -166,14 +221,29 @@ class RagService:
             return {**empty_payload, "query": parsed.as_dict()}
 
         context = compress_context(retrieval.documents, max_chars=RAG_MAX_CONTEXT_CHARS)
+        if not _is_grounded(question, retrieval):
+            return {
+                "answer": "这个问题不在当前资源库的检索范围内。你可以问纹样类别、朝代、载体、馆藏数量或具体器物。",
+                "citations": [],
+                "query": parsed.as_dict(),
+                "meta": {
+                    "documents": len(index.documents),
+                    "embedding": index.info().get("embedding"),
+                    "retrieval": {**retrieval.debug, "mode": "out-of-domain"},
+                    "generator": {"provider": "out-of-domain", "model": "gate"},
+                    "generatorFallback": False,
+                    "elapsedMs": round((time.perf_counter() - started) * 1000, 1),
+                },
+            }
         text, generator = self.llm.complete(question, context, history)
         fallback = False
         if generator.get("provider") == "template" and self.llm.available:
             fallback = True
+        citations = _filter_citations(text, retrieval.citations)
 
         return {
             "answer": text,
-            "citations": retrieval.citations,
+            "citations": citations,
             "query": parsed.as_dict(),
             "meta": {
                 "documents": len(index.documents),
