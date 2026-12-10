@@ -76,10 +76,11 @@ function localSearch(question) {
 }
 
 function citationLink(item, index) {
+  const isKnowledge = String(item.pattern_id || '').startsWith('knowledge:')
   return {
     label: `[${item.index || index + 1}] ${item.title}`,
-    id: item.pattern_id,
-    meta: [item.dynasty, item.carrier, item.motif_type].filter(Boolean).join(' · '),
+    id: isKnowledge ? '' : item.pattern_id,
+    meta: isKnowledge ? '基础知识条目' : [item.dynasty, item.carrier, item.motif_type].filter(Boolean).join(' · '),
   }
 }
 

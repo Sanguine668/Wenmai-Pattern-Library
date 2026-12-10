@@ -147,6 +147,13 @@ class Retriever:
                 for index, score in fused.items()
             }
 
+        # 概念题优先给出人工整理的基础知识条目，避免只返回器物的名称列表
+        definition_words = ("什么是", "是什么", "含义", "寓意", "特点", "介绍", "解释")
+        if any(word in query_text for word in definition_words):
+            for index, doc in enumerate(documents):
+                if doc.pattern_id.startswith("knowledge:") and doc.motif_type in query_text:
+                    fused[index] = fused.get(index, 0.0) + 100.0
+
         candidates = sorted(fused.items(), key=lambda item: item[1], reverse=True)[: max(recall_k, top_k)]
         rerank_mode = "rrf"
 

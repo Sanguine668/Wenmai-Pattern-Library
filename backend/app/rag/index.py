@@ -19,6 +19,7 @@ from ..models import Pattern
 from ..serializers import SOURCE_MAP
 from .bm25 import BM25, register_words, tokenize
 from .embeddings import BaseEmbedder, build_embedder
+from .knowledge import MOTIF_KNOWLEDGE
 
 logger = logging.getLogger("wenmai.rag.index")
 
@@ -109,6 +110,21 @@ def load_documents(db: Session) -> list[RagDocument]:
                 source_url=pattern.source_url or "",
                 image=_primary_image(pattern),
                 updated_at=pattern.updated_at.isoformat() if pattern.updated_at else "",
+            )
+        )
+    for motif, text in MOTIF_KNOWLEDGE:
+        documents.append(
+            RagDocument(
+                pattern_id=f"knowledge:{motif}",
+                title=f"纹样知识 · {motif}",
+                text=text,
+                motif_type=motif,
+                dynasty="",
+                carrier="",
+                source="基础知识条目",
+                source_url="",
+                image=None,
+                updated_at="",
             )
         )
     return documents
