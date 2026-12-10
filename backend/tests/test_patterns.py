@@ -21,7 +21,7 @@ def test_pagination_slices_the_catalogue(client):
 
 
 def test_limit_above_maximum_is_rejected(client):
-    assert client.get("/api/patterns?limit=101").status_code == 422
+    assert client.get("/api/patterns?limit=2001").status_code == 422
 
 
 def test_keyword_searches_name_and_original_title(client):

@@ -74,6 +74,7 @@ async function toggleFavorite(id) {
       method: wasFavorite ? 'DELETE' : 'POST',
     })
     await hydrateUserLibrary()
+    window.dispatchEvent(new CustomEvent('wenmai:library-updated'))
   } catch {
     // The local state remains usable without the API.
   }
@@ -84,7 +85,10 @@ function recordView(id) {
   historyIds.value = [id, ...historyIds.value.filter((item) => item !== id)].slice(0, 30)
   writeIds(HISTORY_KEY, historyIds.value)
   apiFetch(`/api/me/views/${id}`, { method: 'POST' })
-    .then(hydrateUserLibrary)
+    .then(async () => {
+      await hydrateUserLibrary()
+      window.dispatchEvent(new CustomEvent('wenmai:library-updated'))
+    })
     .catch(() => {})
 }
 

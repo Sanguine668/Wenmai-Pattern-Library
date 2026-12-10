@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
-import { apiFetch } from '../lib/api'
+import { apiAsset, apiFetch } from '../lib/api'
 import { notify } from '../lib/toast'
 
 const router = useRouter()
@@ -72,6 +72,10 @@ async function recognize() {
       data.predictions = data.predictions.map(p => ({
         ...p,
         confidencePercent: (p.confidence * 100).toFixed(1)
+      }))
+      data.matches = (data.matches || []).map(m => ({
+        ...m,
+        image: apiAsset(m.image)
       }))
       item.result = data
       item.status = 'done'

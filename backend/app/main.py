@@ -431,7 +431,7 @@ def list_patterns(
     status: str = "",
     has_image: bool | None = None,
     sort: str = "curated",
-    limit: int = Query(default=24, ge=1, le=100),
+    limit: int = Query(default=24, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
 ):
@@ -598,7 +598,7 @@ def delete_pattern(
 @app.get("/api/tiles")
 def list_pattern_tiles(
     motif: str | None = None,
-    limit: int = Query(default=24, ge=1, le=100),
+    limit: int = Query(default=24, ge=1, le=2000),
     db: Session = Depends(get_db),
 ):
     stmt = select(PatternTile).where(PatternTile.is_active.is_(True))
@@ -823,9 +823,13 @@ def serve_image(image_id: int, db: Session = Depends(get_db)):
     image = db.get(PatternImage, image_id)
     if image is None or not image.relative_path:
         raise HTTPException(status_code=404, detail="图片不存在")
-    path = (PROJECT_ROOT / image.relative_path).resolve()
+    path = (PROJECT_ROOT / image.relative_path.replace("\\", "/")).resolve()
     if not path.is_relative_to(PROJECT_ROOT) or not path.is_file():
-        raise HTTPException(status_code=404, detail="图片文件不存在")
+        fallback = (PROJECT_ROOT / "frontend" / "public" / "patterns" / f"{image.pattern_id.lower()}.jpg").resolve()
+        if fallback.is_file():
+            path = fallback
+        else:
+            raise HTTPException(status_code=404, detail="图片文件不存在")
     if path.suffix.lower() in {".tif", ".tiff"}:
         cache_dir = PROJECT_ROOT / "data" / "image_cache"
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -1245,13 +1249,3 @@ def browse_history(
     user = get_user_or_404(db, user_id)
     assert_self_or_admin(current, user)
     return history_payload(db, user_id, limit)
-
-
-
-@app.get("/api/me/recommendations")
-def my_recommendations(
-    limit: int = Query(6, ge=1, le=20),
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
-):
-    return recommend(db, user, limit)

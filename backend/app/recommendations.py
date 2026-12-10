@@ -54,6 +54,9 @@ def recommend(db: Session, user: User, limit: int) -> dict:
     ).group_by(Favorite.pattern_id)).all())
     favorite_ids = {row[0] for row in favorites}
     candidates = [pattern for pattern in patterns if pattern.id not in favorite_ids]
+    classified = [pattern for pattern in candidates if (pattern.motif_type or "") not in UNKNOWN]
+    if len(classified) >= limit:
+        candidates = classified
     max_popularity = max((popularity.get(pattern.id, 0) for pattern in candidates), default=0)
     blend = 0.8 * min(len(interacted) / 10, 1)
     ranked = []
@@ -65,7 +68,8 @@ def recommend(db: Session, user: User, limit: int) -> dict:
             if norms[dimension] and value not in UNKNOWN:
                 similarity = interests[dimension][value] / norms[dimension]
                 total += importance * similarity
-                matches.append((importance * similarity, value))
+                label = f"{value}代纹样" if dimension == "dynasty" and not value.endswith(("代", "朝", "期")) else value
+                matches.append((importance * similarity, label))
         content = total
         popular = popularity.get(pattern.id, 0) / max_popularity if max_popularity else 0
         score = blend * content + (1 - blend) * popular
@@ -79,9 +83,10 @@ def recommend(db: Session, user: User, limit: int) -> dict:
     ranked.sort(key=lambda row: (-row[0], row[1].id))
     selected, deferred = [], []
     counts = Counter()
+    max_per_motif = 2 if limit <= 3 else 3
     for row in ranked:
         motif = row[1].motif_type
-        if counts[motif] < 3:
+        if counts[motif] < max_per_motif:
             selected.append(row)
             counts[motif] += 1
         else:

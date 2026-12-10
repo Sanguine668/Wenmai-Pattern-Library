@@ -211,11 +211,13 @@ onMounted(() => {
   if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     heroTimer = window.setInterval(advanceHero, 5000)
   }
+  window.addEventListener?.('wenmai:library-updated', loadRecommendations)
   startAutoPlay()
   loadMeta()
 })
 onBeforeUnmount(() => {
   recommendationRequest += 1
+  window.removeEventListener?.('wenmai:library-updated', loadRecommendations)
   window.clearInterval(heroTimer)
   stopAutoPlay()
 })
@@ -301,6 +303,15 @@ onBeforeUnmount(() => {
               @click="cycleHero(1)"
             >
               <AppIcon name="arrow" :size="15" />
+            </button>
+            <button
+              v-if="isAuthenticated"
+              type="button"
+              class="hero__refresh-btn"
+              title="根据最新浏览和收藏刷新推荐"
+              @click="loadRecommendations"
+            >
+              刷新
             </button>
           </div>
         </figure>
@@ -723,6 +734,24 @@ onBeforeUnmount(() => {
   background: transparent;
   color: rgba(245, 244, 239, 0.9);
   transition: border-color 0.25s var(--ease), color 0.25s var(--ease);
+}
+
+.hero__refresh-btn {
+  margin-left: 6px;
+  padding: 2px 10px;
+  height: 26px;
+  border: 1px solid rgba(242, 241, 236, 0.35);
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(242, 241, 236, 0.85);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.2s var(--ease), color 0.2s var(--ease);
+}
+
+.hero__refresh-btn:hover {
+  border-color: rgba(242, 241, 236, 0.85);
+  color: #fff;
 }
 
 .hero__nav-arrow:hover {
