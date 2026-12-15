@@ -7,6 +7,8 @@
 ![首页](docs/screenshots/home.png)
 ![纹样库](docs/screenshots/patterns.png)
 
+> **📘 要撰写最终课程设计报告 / 论文 / 答辩材料？** 请先阅读 [docs/最终文档编写指南.md](docs/最终文档编写指南.md)——它是全部材料的总索引，含文档地图、统一数据口径、四个功能技术速查与建议成文顺序。
+
 ## 功能
 
 - **首页**：为你推荐三图叠放、纹样总目、蛇形朝代时间轴、馆藏精选、最近整理
@@ -148,7 +150,17 @@ frontend/         Vue 3 前端
   public/patterns 示例图片
 data/wenmai.db    55 条示例数据库
 data/README.md    示例数据与完整数据说明
-docs/screenshots  界面截图
+docs/
+  最终文档编写指南.md              ← 写报告前先读这个（材料总索引）
+  中华纹脉-传统纹样智能系统-设计方案.md  完整设计方案（15 章）
+  技术实现说明-四大功能.md         四功能与资源库融合、代码索引
+  纹样创作技术详解.md              创作管线五阶段原理
+  rag-design.md / ER图文字描述.md  专项设计
+  设计-P0认证与权限*.md / 实施计划*.md
+  screenshots/ assets/ process/    界面截图与过程文档
+data_engineering/ 数据集合并统计、标注汇总、CSV 原始数据
+crawler/          Met / Cleveland / Commons 等爬虫源码
+数据库设计_*.docx 数据库设计作业原件（含成员署名）
 tools/            数据整理、命名与浏览器检查脚本
 ```
 

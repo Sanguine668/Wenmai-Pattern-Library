@@ -1,0 +1,99 @@
+{
+  "cleveland:101711": {
+    "status": "confirmed",
+    "motif_type": "文字纹",
+    "updated_at": "2026-09-26 14:08:24"
+  },
+  "cleveland:120873": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-26 14:08:38"
+  },
+  "cleveland:122309": {
+    "status": "confirmed",
+    "motif_type": "缠枝/卷草纹",
+    "updated_at": "2026-09-26 14:08:42"
+  },
+  "cleveland:122310": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-26 14:08:48"
+  },
+  "cleveland:122311": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-26 14:08:49"
+  },
+  "cleveland:122313": {
+    "status": "confirmed",
+    "motif_type": "其他",
+    "updated_at": "2026-09-26 14:08:59"
+  },
+  "cleveland:125634": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-24 19:18:37"
+  },
+  "cleveland:125720": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-24 19:18:38"
+  },
+  "cleveland:130076": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-24 19:18:40"
+  },
+  "cleveland:130080": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-24 19:18:42"
+  },
+  "cleveland:130081": {
+    "motif_type_secondary": "龙纹",
+    "updated_at": "2026-09-24 19:20:56",
+    "status": "confirmed",
+    "motif_type": "缠枝/卷草纹"
+  },
+  "cleveland:130084": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-24 19:20:59"
+  },
+  "cleveland:130115": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-24 19:21:03"
+  },
+  "cleveland:130120": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-24 19:21:07"
+  },
+  "cleveland:130122": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-24 19:21:09"
+  },
+  "cleveland:130126": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-24 19:21:12"
+  },
+  "cleveland:130130": {
+    "note": "以人物故事纹为主，下方还有回纹",
+    "updated_at": "2026-09-24 19:22:49",
+    "status": "confirmed",
+    "motif_type": "其他"
+  },
+  "cleveland:130197": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-24 19:22:57"
+  },
+  "cleveland:130198": {
+    "status": "discarded",
+    "motif_type": "",
+    "updated_at": "2026-09-24 19:22:58"
+  }
+}
